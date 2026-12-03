@@ -39,4 +39,18 @@ assert(functions.stock_open('BarterWnd') == false)
 assert(functions.stock_open('UnrelatedWnd') == false)
 package.loaded.mq.TLO.Window = nil
 assert(functions.stock_open('BazaarWnd') == nil)
-print('Market Mule activity forwarding and command registration passed.')
+
+assert(functions.state().quoteScope == nil)
+local peer = { host = 'login.example.net', port = 5999, world = 'Test Bazaar' }
+host.server = function() return peer end
+local scope = functions.state().quoteScope
+assert(type(scope) == 'string' and scope ~= '')
+local rows = { { name = 'Ruby', cost = 1000, qty = 4, seller = 'Gemhand' } }
+assert(functions.quote_put('Ruby', rows, false).entry.scope == scope)
+assert(functions.quote_get('ruby').rows[1].cost == 1000)
+peer.world = 'Other Bazaar'
+assert(functions.quote_get('Ruby') == nil)
+assert(functions.quote_put('Ruby', {}, false).entry.scope ~= scope)
+peer.world = 'Test Bazaar'
+assert(#functions.quote_get('Ruby').rows == 1)
+print('Market Mule activity, command registration, and server-scoped quote forwarding passed.')

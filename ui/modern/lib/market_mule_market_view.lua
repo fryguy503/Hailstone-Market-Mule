@@ -1,11 +1,6 @@
 -- SPDX-License-Identifier: MIT
-local BAZAAR, BARTER = "BazaarSearchWnd", "BarterSearchWnd"
-local listSide = {
-  sales = { screen = BAZAAR, list = "BZR_ItemList", field = "BZR_ItemNameInput", button = "BZR_QueryButton",
-    combo = "BZR_ItemTypeCombobox", nameColumn = 8 },
-  orders = { screen = BARTER, list = "BuyLineList", field = "ItemSearchEdit", button = "SearchButton",
-    combo = "PlayerCombo", nameColumn = 5 },
-}
+local BARTER, ORDERS = "BarterSearchWnd", "BuyLineList"
+local FIELD, SEARCH, FILTER = "ItemSearchEdit", "SearchButton", "PlayerCombo"
 local matched = { 20 / 255, 35 / 255, 50 / 255, 1 }
 local matchedEdge = { 54 / 255, 81 / 255, 107 / 255, 1 }
 local metricBg = { 14 / 255, 19 / 255, 28 / 255, 1 }
@@ -13,52 +8,43 @@ local metricBg = { 14 / 255, 19 / 255, 28 / 255, 1 }
 return function(ctx)
   local D, W, M = ctx.D, ctx.W, ctx.M
   local windows = ctx.windows
-  local page, side = {}, "sales"
-  local models = {}
-  local currentName
+  local page = {}
+  local model, currentName
 
-  local function reset()
-    for key, spec in pairs(listSide) do
-      models[key] = {
-        screen = spec.screen, list = spec.list, field = spec.field, button = spec.button,
-        combo = spec.combo, nameColumn = spec.nameColumn,
-        price = key == "sales" and ctx.Prices.listing or function(row) return M.ParseCoins(row.texts[4]) or 0 end,
-        groups = {}, byName = {},
-      }
-    end
-    currentName = nil
-    side = "sales"
+  local function price(row) return M.ParseCoins(row.texts[4]) or 0 end
+  local function buyer(row) return row.texts[5] or "" end
+
+  function page.reset()
+    model, currentName = { groups = {}, byName = {} }, nil
   end
-  reset()
+  page.reset()
 
-  local function sortGroups(model, term)
+  local function sortGroups(term)
     local ranks = {}
     for _, group in ipairs(model.groups) do
       local candidate = group.name:lower()
       ranks[group] = candidate == term and 0 or (candidate:sub(1, #term) == term and 1 or 2)
     end
-    local sales = model == models.sales
     table.sort(model.groups, function(a, b)
       if ranks[a] ~= ranks[b] then return ranks[a] < ranks[b] end
-      if sales and a.low ~= b.low then return a.low < b.low end
-      if not sales and a.high ~= b.high then return a.high > b.high end
+      if a.high ~= b.high then return a.high > b.high end
       return a.name < b.name
     end)
   end
 
-  local function refresh(model)
+  local function refresh()
     local frame = ui.GetFrameCount and ui.GetFrameCount()
     if frame and frame == model.readFrame then return model.selected end
-    local rows, selected, _, revision = M.Rows(model.screen, model.list)
+    local rows, selected, _, revision = M.Rows(BARTER, ORDERS)
     local changed = model.revision ~= revision
     if changed then
-      model.groups, model.byName = ctx.Prices.group(rows, model.price)
+      model.groups, model.byName = ctx.Prices.group(rows, price)
       model.revision = revision
       model.otherQuotes = nil
     end
-    local term = (model.submitted or W.Text(model.screen, model.field)):lower():match("^%s*(.-)%s*$")
+    local term = (model.submitted or W.Text(BARTER, FIELD)):lower():match("^%s*(.-)%s*$")
     if changed or model.sortedTerm ~= term then
-      sortGroups(model, term)
+      sortGroups(term)
       model.sortedTerm = term
     end
     model.readFrame = frame
@@ -66,37 +52,28 @@ return function(ctx)
     return model.selected
   end
 
-  local function query(model, search)
-    if W.State(model.screen, model.button) == false then return false end
+  local function query(search)
+    if W.State(BARTER, SEARCH) == false then return false end
     -- Opening initializes the stock lists when possible. A public client can still
     -- submit to the stock model even if its window visibility cannot be confirmed.
-    ctx.openModel(model.screen)
-    if W.Text(model.screen, model.field) ~= search
-      and not windows.SetText(model.screen, model.field, search) then return false end
-    if not windows.ClickChild(model.screen, model.button, "left") then return false end
-    M.Refresh(model.screen, model.list)
+    ctx.openModel(BARTER)
+    if W.Text(BARTER, FIELD) ~= search and not windows.SetText(BARTER, FIELD, search) then return false end
+    if not windows.ClickChild(BARTER, SEARCH, "left") then return false end
+    M.Refresh(BARTER, ORDERS)
     model.submitted = search
     model.contextRow = nil
     model.readFrame = nil
     return true
   end
 
-  function page.open(nextSide)
-    if listSide[nextSide] then side = nextSide end
-  end
-
-  function page.compare(itemName, marketSide)
-    page.open(marketSide or "sales")
-    local model = models[side]
+  function page.compare(itemName)
     currentName = itemName
     model.draft = itemName
-    query(model, itemName)
+    return query(itemName)
   end
 
-  function page.quote(itemName, marketSide, excludeName)
-    local model = models[marketSide or "sales"]
-    if not model then return nil end
-    refresh(model)
+  function page.quote(itemName, excludeName)
+    refresh()
     local quote = model.byName[itemName]
     if not quote or not excludeName or excludeName == "" then return quote end
     local name = excludeName:lower()
@@ -107,25 +84,13 @@ return function(ctx)
     if cached ~= nil then return cached or nil end
     local rows = {}
     for _, row in ipairs(quote.rows) do
-      local seller = row.texts[model.nameColumn] or ""
-      if seller ~= "" and seller:lower() ~= name then rows[#rows + 1] = row end
+      local character = buyer(row)
+      if character ~= "" and character:lower() ~= name then rows[#rows + 1] = row end
     end
-    local _, byName = ctx.Prices.group(rows, model.price)
+    local _, byName = ctx.Prices.group(rows, price)
     local comparable = byName[itemName]
     model.otherQuotes[itemName] = comparable or false
     return comparable
-  end
-
-  function page.reset()
-    reset()
-  end
-
-  local function switchSide(nextSide, group)
-    if nextSide == side then return end
-    local from = models[side]
-    if group then currentName = group.name end
-    page.open(nextSide)
-    models[nextSide].draft = from.draft or W.Text(from.screen, from.field)
   end
 
   local function fitText(x, y, w, text, color, size, emphasis)
@@ -144,8 +109,8 @@ return function(ctx)
     D.item(x, y, size, row and row.tex, uv[1], uv[2], uv[3], uv[4])
   end
 
-  local function combo(model, x, y, w, s)
-    local choices, selected = windows.ComboInfo(model.screen, model.combo)
+  local function combo(x, y, w, s)
+    local choices, selected = windows.ComboInfo(BARTER, FILTER)
     if not choices then return end
     local color = D.colors.frame
     local border = D.colors.edge
@@ -157,13 +122,11 @@ return function(ctx)
     ui.SetNextItemWidth(w)
     selected = selected or 0
     local preview = choices[selected + 1] or ""
-    if selected == 0 and side == "sales" then preview = "All item types" end
-    if ui.BeginCombo("##marketFilter" .. side, preview, ui.ComboFlags.HeightLarge) then
+    if ui.BeginCombo("##marketFilterorders", preview, ui.ComboFlags.HeightLarge) then
       for i, label in ipairs(choices) do
-        if i == 1 and side == "sales" then label = "All item types" end
         local chosen = i == selected + 1
         if ui.Selectable(label .. "##marketChoice" .. i, chosen) and not chosen then
-          windows.ComboSelect(model.screen, model.combo, i - 1)
+          windows.ComboSelect(BARTER, FILTER, i - 1)
         end
         if chosen then ui.SetItemDefaultFocus() end
       end
@@ -173,36 +136,36 @@ return function(ctx)
     ui.PopStyleColor(2)
   end
 
-  local function toolbar(model, x, y, w, s)
+  local function toolbar(x, y, w, s)
     local controlHeight = 33 * s
     local buttonWidth = 96 * s
     local comboWidth = math.min(184 * s, w * 0.28)
     local fieldWidth = w - comboWidth - buttonWidth - 16 * s
-    local current = model.draft or W.Text(model.screen, model.field)
-    local search, changed, submitted = D.input("marketQuery" .. side, current,
+    local current = model.draft or W.Text(BARTER, FIELD)
+    local search, changed, submitted = D.input("marketQueryorders", current,
       x, y, fieldWidth, controlHeight, s, { hint = "Search item name", max = 64, icon = "search" })
     if changed then model.draft = search end
-    combo(model, x + fieldWidth + 8 * s, y, comboWidth, s)
-    local disabled = W.State(model.screen, model.button) == false
-    if D.button("marketSearch" .. side, "Search", x + w - buttonWidth, y, buttonWidth, controlHeight, s,
+    combo(x + fieldWidth + 8 * s, y, comboWidth, s)
+    local disabled = W.State(BARTER, SEARCH) == false
+    if D.button("marketSearchorders", "Search", x + w - buttonWidth, y, buttonWidth, controlHeight, s,
       { primary = true, disabled = disabled }) or (submitted and not disabled) then
-      query(model, search)
+      query(search)
     end
   end
 
-  local function matchingItems(model, group, x, y, w, h, s)
+  local function matchingItems(group, x, y, w, h, s)
     D.box(x, y, w, h, "panel", "edge", 6 * s)
     D.text(x + 12 * s, y + 17 * s, "Matching items", "heading", 14 * s, nil, true)
     D.text(x + w - 12 * s, y + 19 * s, textCount(#model.groups, "item", "items"), "muted", 12 * s, "right")
     if #model.groups == 0 then
       local prompt = not model.submitted and "Search by item name."
-        or W.State(model.screen, model.button) == false and "Searching the bazaar…"
+        or W.State(BARTER, SEARCH) == false and "Searching for buyers…"
         or "No items match your search."
       fitText(x + 12 * s, y + 57 * s, w - 24 * s, prompt, "muted", 13 * s)
       return group
     end
     local left, top = x + 5 * s, y + 49 * s
-    local visible = D.scroll("marketItemRows" .. side, left, top, w - 10 * s, h - 54 * s, s)
+    local visible = D.scroll("marketItemRowsorders", left, top, w - 10 * s, h - 54 * s, s)
     if visible then
       local width = math.min(w - 10 * s, ui.GetContentRegionAvail())
       local scroll, stride, cardHeight = ui.GetScrollY(), 58 * s, 55 * s
@@ -228,17 +191,15 @@ return function(ctx)
         end
         item(left + 9 * s, cy + 9 * s, 36 * s, entry.rows[1])
         local textX = left + 55 * s
-        local ask = side == "sales" and entry.low or entry.high
-        local amount = D.coins(ask)
+        local amount = D.coins(entry.high)
         local right = left + width - 8 * s
         local priceWidth = math.max(57 * s, D.measure(amount, 14 * s) + 8 * s)
         if hovered and D.measure(entry.name, 14 * s) > right - textX - priceWidth then
           ui.SetTooltip(entry.name)
         end
         fitText(textX, cy + 10 * s, right - textX - priceWidth, entry.name, "text", 14 * s, true)
-        D.text(textX, cy + 30 * s, side == "sales" and textCount(#entry.rows, "listing", "listings")
-          or textCount(#entry.rows, "order", "orders"), "muted", 12 * s)
-        D.text(right, cy + 10 * s, side == "sales" and "Low ask" or "Best offer", "muted", 12 * s, "right")
+        D.text(textX, cy + 30 * s, textCount(#entry.rows, "order", "orders"), "muted", 12 * s)
+        D.text(right, cy + 10 * s, "Best offer", "muted", 12 * s, "right")
         D.text(right, cy + 29 * s, amount, "plat", 14 * s, "right", true)
       end
       ui.SetCursorScreenPos(left, top + #model.groups * stride - scroll - 1)
@@ -248,25 +209,10 @@ return function(ctx)
     return group
   end
 
-  local function marketSwitcher(x, y, w, s, group)
-    local salesWidth, orderWidth, gap = 66 * s, 81 * s, 3 * s
-    local total = salesWidth + orderWidth + 3 * gap
-    local left = x + w - total
-    D.box(left, y, total, 34 * s, "inset", "edge", 5 * s)
-    if D.button("marketSales", "For Sale", left + gap, y + gap, salesWidth, 28 * s, s,
-      { selected = side == "sales", plain = side ~= "sales", font = 12 }) then switchSide("sales", group) end
-    if D.button("marketOrders", "Buy Orders", left + salesWidth + 2 * gap, y + gap, orderWidth, 28 * s, s,
-      { selected = side == "orders", plain = side ~= "orders", font = 12 }) then switchSide("orders", group) end
-    return total
-  end
-
-  local function metrics(group, buying, x, y, w, s)
-    local cards = buying and {
+  local function metrics(group, x, y, w, s)
+    local cards = {
       { "Best offer", group.high }, { "Average offer", group.mean },
       { "Median offer", group.median }, { "Low offer", group.low },
-    } or {
-      { "Low ask", group.low }, { "Average ask", group.mean },
-      { "Median ask", group.median }, { "High ask", group.high },
     }
     local gap = 7 * s
     local cardWidth = (w - gap * 3) / 4
@@ -288,7 +234,7 @@ return function(ctx)
   local function bestOrder(group)
     local best
     for _, row in ipairs(group.rows) do
-      if not best or models.orders.price(row) > models.orders.price(best) then best = row end
+      if not best or price(row) > price(best) then best = row end
     end
     return best
   end
@@ -304,131 +250,91 @@ return function(ctx)
     return #list == 0 and "Trade goods" or table.concat(list, " + ")
   end
 
-  local function rowsTable(model, group, nativeSelected, selected, x, y, w, h, s)
-    local buying, knownGoods = model == models.orders, {}
-    local function name(row) return row.texts[model.nameColumn] or "" end
+  local function rowsTable(group, nativeSelected, selected, x, y, w, h, s)
+    local knownGoods = {}
     local function quantity(row) return tonumber(row.texts[3]) or 0 end
     local cols = {
-      {
-        label = buying and "Buyer" or "Trader", weight = buying and 3.1 or 5.9, sort = name,
-        draw = function(row, cx, cy, cw, ch, scale)
-          local username = name(row)
-          local mark = not buying and model.price(row) == group.low and "Best ask"
-          cx, cw = cx + 9 * scale, cw - 9 * scale
-          local tw = D.measure(username, 13 * scale)
-          fitText(cx, cy + (ch - 13 * scale) / 2, cw, username, "text", 13 * scale)
-          if mark and tw + 62 * scale < cw then
-            local bx = cx + tw + 8 * scale
-            D.box(bx, cy + (ch - 17 * scale) / 2, 54 * scale, 17 * scale, "frame", "edge", 3 * scale)
-            D.text(bx + 27 * scale, cy + (ch - 11 * scale) / 2, mark, "muted", 11 * scale, "center")
-          end
-        end,
-      },
-      { label = buying and "Wanted" or "Qty", weight = buying and 1.15 or 0.65, align = "right",
+      { label = "Buyer", weight = 3.1, value = buyer, sort = buyer },
+      { label = "Wanted", weight = 1.15, align = "right",
         value = function(row) return row.texts[3] or "" end, sort = quantity },
-      { label = buying and "Offer each" or "Price each", weight = buying and 2.2 or 3.45, align = "right",
-        value = function(row) return D.coins(model.price(row)) end, color = "plat", sort = model.price },
-    }
-    if buying then
-      cols[#cols + 1] = { label = "Trade goods each", weight = 3.55, value = function(row)
+      { label = "Offer each", weight = 2.2, align = "right",
+        value = function(row) return D.coins(price(row)) end, color = "plat", sort = price },
+      { label = "Trade goods each", weight = 3.55, value = function(row)
         if knownGoods[row.index] == nil then knownGoods[row.index] = goodsText(nativeSelected, row) end
         return knownGoods[row.index]
-      end }
-    end
-    return D.table("marketQuotes" .. side, x, y, w, h, s, cols, group.rows, {
-      rowH = 31, headerH = 30, sortColumn = 3, descending = buying,
+      end },
+    }
+    return D.table("marketQuotesorders", x, y, w, h, s, cols, group.rows, {
+      rowH = 31, headerH = 30, sortColumn = 3, descending = true,
       selected = function(row) return selected and selected.index == row.index end,
     })
   end
 
-  local function rowContext(model, group)
+  local function rowContext(group)
     if not ui.BeginPopup("##marketQuoteActions") then return end
     local row = model.contextRow
     if row and group and row.texts[2] == group.name then
-      if model == models.sales then
-        W.Button(BAZAAR, "BZR_RequestItemButton", "Inspect")
-        W.Button(BAZAAR, "BZR_FindTraderButton", "Find Trader")
-      else
-        W.Button(BARTER, "BuyLineInspectButton", "Inspect")
-        W.Button(BARTER, "FindButton", "Find Buyer")
-      end
+      W.Button(BARTER, "BuyLineInspectButton", "Inspect")
+      W.Button(BARTER, "FindButton", "Find Buyer")
     end
     ui.EndPopup()
   end
 
-  local function detail(model, group, nativeSelected, x, y, w, h, s)
+  local function detail(group, nativeSelected, x, y, w, h, s)
     D.box(x, y, w, h, "panel", "edge", 6 * s)
-    local buying = model == models.orders
     local px, py, pw = x + 12 * s, y + 12 * s, w - 24 * s
-    local switcher = marketSwitcher(px, py + 8 * s, pw, s, group)
-    -- The frame still belongs to the preceding tab in the same frame as the click.
-    if model ~= models[side] then return end
     if not group then
-      D.text(px, py + 14 * s, "Market details", "heading", 18 * s)
-      D.text(px + 8 * s, py + 69 * s, "Search for an item to compare live prices.", "muted", 13 * s)
+      D.text(px, py + 14 * s, "Buy orders", "heading", 18 * s)
+      D.text(px + 8 * s, py + 69 * s, "Search for an item to compare buyer offers.", "muted", 13 * s)
       return
     end
     item(px, py, 50 * s, group.rows[1])
-    fitText(px + 60 * s, py + 3 * s, pw - switcher - 72 * s, group.name, "text", 22 * s, true)
-    D.text(px + 60 * s, py + 33 * s, buying and "Barter Buy Orders" or "Bazaar listings", "muted", 12 * s)
+    fitText(px + 60 * s, py + 3 * s, pw - 72 * s, group.name, "text", 22 * s, true)
+    D.text(px + 60 * s, py + 33 * s, "Barter Buy Orders", "muted", 12 * s)
 
-    metrics(group, buying, px, py + 62 * s, pw, s)
-    local listingCount = buying and textCount(#group.rows, "order", "orders") or textCount(#group.rows, "listing", "listings")
-    local caption = (buying and "Active buy orders" or "Active listings") .. "  ·  " .. listingCount .. "  ·  "
-      .. tostring(group.qty) .. (buying and " wanted" or " available")
-    local priceCaption = buying and "Coin offers per item" or "Asking price per item"
+    metrics(group, px, py + 62 * s, pw, s)
+    local caption = textCount(#group.rows, "active buy order", "active buy orders") .. "  ·  " .. group.qty .. " wanted"
+    local priceCaption = "Coin offers per item"
     local available = pw - D.measure(priceCaption, 12 * s) - 12 * s
     fitText(px, py + 134 * s, available, caption, "heading", 13 * s)
     D.text(px + pw, py + 135 * s, priceCaption, "muted", 12 * s, "right")
 
     if nativeSelected and nativeSelected.texts[2] ~= group.name then nativeSelected = nil end
-    local selected = nativeSelected or (buying and bestOrder(group) or nil)
+    local selected = nativeSelected or bestOrder(group)
     local footerY = y + h - 56 * s
     local tableY = py + 156 * s
     local tableHeight = math.min((31 * #group.rows + 31) * s, footerY - 10 * s - tableY)
     if tableHeight >= 52 * s then
-      local clicked, rightClicked = rowsTable(model, group, nativeSelected, selected, px, tableY, pw, tableHeight, s)
+      local clicked, rightClicked = rowsTable(group, nativeSelected, selected, px, tableY, pw, tableHeight, s)
       if clicked or rightClicked then
         selected = clicked or rightClicked
         -- The stock position is stable even when the visual table is sorted.
-        windows.ListClick(model.screen, model.list, selected.index, "left", 1)
+        windows.ListClick(BARTER, ORDERS, selected.index, "left", 1)
       end
       if rightClicked then
         model.contextRow = rightClicked
         ui.OpenPopup("##marketQuoteActions")
       end
-      rowContext(model, group)
+      rowContext(group)
     end
 
     D.line(px, footerY, px + pw, footerY, "edge")
-    D.icon("bag", px, footerY + 20 * s, 14 * s, "quiet")
-    local stock = ctx.wareCount and ctx.wareCount(group.name)
-    local note = stock and stock > 0 and ("Trader’s Satchel  ·  " .. stock .. " available")
-      or (buying and "Inventory" or (stock == 0 and "Item absent from your Trader’s Satchels" or "Trader’s Satchels"))
-    if model.handoffError == group.name then note = "Place this item in a Trader’s Satchel to price it." end
-    local actionWidth = buying and 120 * s or 123 * s
-    fitText(px + 21 * s, footerY + 20 * s, pw - actionWidth - 31 * s, note, "muted", 12 * s)
-    if buying then
-      if D.button("sellBuyer", "Sell to buyer…", px + pw - actionWidth, footerY + 11 * s, actionWidth, 33 * s, s,
-        { primary = true, disabled = selected == nil }) then
-        windows.ListClick(BARTER, model.list, selected.index, "left", 5)
-      end
-    elseif D.button("priceListing", "Price my listing", px + pw - actionWidth, footerY + 11 * s, actionWidth, 33 * s,
-      s, { primary = true, disabled = stock == 0 }) then
-      model.handoffError = not ctx.pickWare(group.name) and group.name or nil
+    local actionWidth = 120 * s
+    if selected and D.button("sellBuyer", "Sell to buyer…", px + pw - actionWidth, footerY + 11 * s,
+        actionWidth, 33 * s, s, { primary = true }) then
+      windows.ListClick(BARTER, ORDERS, selected.index, "left", 5)
     end
   end
 
   function page.draw(x, y, w, h, s)
-    local model = models[side]
-    toolbar(model, x, y, w, s)
-    local selected = refresh(model)
+    toolbar(x, y, w, s)
+    local selected = refresh()
     local group = model.byName[currentName] or (selected and model.byName[selected.texts[2]]) or model.groups[1]
     local leftW = math.min(w * 0.37, math.max(265 * s, w * 0.29))
     local panelsY, panelsH = y + 45 * s, h - 45 * s
     if panelsH < 70 * s then return end
-    group = matchingItems(model, group, x, panelsY, leftW, panelsH, s)
-    detail(model, group, selected, x + leftW + 12 * s, panelsY, w - leftW - 12 * s, panelsH, s)
+    group = matchingItems(group, x, panelsY, leftW, panelsH, s)
+    detail(group, selected, x + leftW + 12 * s, panelsY, w - leftW - 12 * s, panelsH, s)
   end
 
   return page

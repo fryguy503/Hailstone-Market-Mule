@@ -7,10 +7,11 @@ local M = dofile("lib/markets.lua")
 local Stml = dofile("lib/stml.lua")
 local Prices = dofile("lib/market_mule_prices.lua")
 local D = dofile("lib/market_mule_design.lua")
+local Research = dofile("lib/market_mule_research.lua")
 local TRADER, BUYER = "BazaarWnd", "BarterWnd"
-local BAZAAR, BARTER = "BazaarSearchWnd", "BarterSearchWnd"
+local BARTER = "BarterSearchWnd"
 
-local view, prepared = "market", {}
+local view, prepared = "trader", {}
 local plugin, state
 local focus, wasOpen, inGame = false, false, false
 local startUntil, pendingSwitch, modePrompt = 0, nil, nil
@@ -18,6 +19,7 @@ local activityRefresh, receipts, activityCache = 0, {}, {}
 local sessionMessages = {}
 local notice
 local market, manage
+local selectedQuoteItem, research
 
 local function stockOpen(screen)
   if plugin then return plugin.stock_open(screen) end
@@ -57,38 +59,38 @@ end
 local function selectView(tab)
   if tab == "trader" and view ~= tab and readMode() ~= "trader" then prepared[TRADER] = nil end
   view = tab
-  if tab == "market" then market.open()
-  elseif tab == "trader" then openModel(TRADER)
+  if tab == "trader" then openModel(TRADER)
   elseif tab == "barter" then openModel(BUYER)
-  else activityRefresh = 0 end
+  elseif tab == "activity" then activityRefresh = 0 end
 end
 
 local function close()
   if plugin then plugin.close() end
+  if state then state.open = false end
   wasOpen, modePrompt, pendingSwitch = false, nil, nil
-end
-
-local function pickWare(name)
-  if readMode() ~= "trader" then prepared[TRADER] = nil end
-  if not openModel(TRADER) then return false end
-  for n = 0, 199 do
-    local id = "BZR_BazaarSlot" .. n
-    local item = API.inventory.SlotItem(TRADER, id)
-    if item and item.name == name then
-      windows.ClickChild(TRADER, id, "left")
-      view = "trader"
-      return true
-    end
-  end
-  return false
 end
 
 local ctx = {
   API = API, D = D, W = W, M = M, Prices = Prices, windows = windows, stockOpen = stockOpen,
   openModel = openModel, shown = shown, readMode = readMode, characterKey = characterKey,
-  pickWare = pickWare, wareCount = function(name) return manage.wareCount(name) end,
-  compare = function(name, side) view = "market"; market.compare(name, side) end,
-  marketStats = function(name, side) return market.quote(name, side, characterKey()) end,
+  compare = function(name) view = "buyers"; market.compare(name) end,
+  marketStats = function(name) return market.quote(name, characterKey()) end,
+}
+local transport = dofile("lib/market_mule_bazaar_query.lua")(ctx)
+transport.now, transport.wall = ui.GetTime, os.time
+transport.load = function(item) return plugin.quote_get(item.name) end
+transport.save = function(item, rows, partial)
+  local saved = plugin.quote_put(item.name, rows, partial)
+  return saved and saved.entry, saved and saved.problem
+end
+research = Research.new(transport)
+ctx.research = {
+  select = function(item)
+    selectedQuoteItem = item
+    research.select(item)
+  end,
+  refresh = research.refresh,
+  snapshot = research.snapshot,
 }
 market = dofile("lib/market_mule_market_view.lua")(ctx)
 manage = dofile("lib/market_mule_manage_view.lua")(ctx)
@@ -259,10 +261,10 @@ local function drawActivity(x, y, w, h, s)
 end
 
 local tabs = {
-  { "market", "Market Search", "search", 138 }, { "trader", "Trader Listings", "bag", 140 },
-  { "barter", "Barter Orders", "exchange", 132 }, { "activity", "Activity", "history", 93 },
+  { "trader", "Trader Listings", "bag", 140 }, { "barter", "Barter Orders", "exchange", 132 },
+  { "buyers", "Find Buyers", "search", 127 }, { "activity", "Activity", "history", 93 },
 }
-local draws = { market = market.draw, trader = manage.trader, barter = manage.barter, activity = drawActivity }
+local draws = { buyers = market.draw, trader = manage.trader, barter = manage.barter, activity = drawActivity }
 
 local function draw(x, y, w, h, scale)
   local s = math.min(scale, w / 1030, h / 760)
@@ -294,7 +296,7 @@ local function draw(x, y, w, h, scale)
   D.box(x + 1, footerY, w - 2, 15 * s, "footer")
   D.line(x + 1, footerY, x + w - 1, footerY, "edge")
   D.icon("dot", x + 16 * s, footerY + 18 * s, 6 * s, "accent")
-  D.text(x + 29 * s, footerY + 15 * s, notice or "Live Bazaar data", "muted", 12 * s)
+  D.text(x + 29 * s, footerY + 15 * s, notice or "Bazaar", "muted", 12 * s)
   local p, g, silver, c
   if API.character and API.character.Money then p, g, silver, c = API.character.Money() end
   if p then
@@ -324,6 +326,8 @@ ui.window("Market Mule", function()
     if inGame then
       prepared, startUntil, activityRefresh, receipts, activityCache, sessionMessages = {}, 0, 0, {}, {}, {}
       wasOpen, pendingSwitch, modePrompt, notice = false, nil, nil, nil
+      selectedQuoteItem = nil
+      research.reset()
       market.reset()
       if manage.reset then manage.reset() end
       inGame = false
@@ -334,12 +338,19 @@ ui.window("Market Mule", function()
   plugin = API.plugins.Get("script:market-mule")
   if not plugin then return end
   state = plugin.state()
+  local scope = state and state.quoteScope
+  research.setScope(scope, characterKey())
   local open = state and state.open == true
   if open then
     if not wasOpen then focus = true end
     if focus then ui.SetNextWindowFocus(); focus = false end
     hud.Window(nil, "Market Mule", opts, draw)
+    open = state.open == true
   end
+  local trading = open and view == "trader" and scope ~= nil
+  if trading then research.select(selectedQuoteItem) end
+  local auto = ui.GetSetting("quotes.auto_refresh") == "1"
+  research.tick(selectedQuoteItem, auto, trading)
   wasOpen = open
   plugin, state = nil, nil
 end)
