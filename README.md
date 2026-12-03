@@ -11,10 +11,12 @@ Market Mule combines Bazaar listing research, Trader’s Satchels, Barter Buy Li
 
 For manual installation, extract the [release ZIP](https://github.com/fryguy503/Hailstone-Market-Mule/releases/latest) into `scripts/market-mule/` in Hailstone’s data folder and run `/lua run market-mule` in game.
 
+Market Mule opens its own window. The `/bazaar`, `/trader`, `/barter`, and `/buyer` commands keep opening the legacy windows. A Buy Orders search can also open the stock Barter Search window, which receives the server’s results.
+
 ## Trading
 
 - Market Search uses live Bazaar and Barter queries. Price statistics are per item and use the returned rows with the selected item name. Barter statistics compare the coin part of each offer. Each Buy Order shows its goods separately.
-- Trader Listings opens price controls for wares in your Trader’s Satchels. Trader and Barter starts use the stock checks. Stop the current mode before starting the other.
+- Trader Listings opens price controls for wares in your Trader’s Satchels. Select a ware to read its saved price. Market comparisons appear when search results are available for that item. Trader and Barter starts use the stock checks. Switching modes stops the current mode first.
 - Barter Orders accepts coins, tradeable goods, or both. The quantities in the compensation list are **per item bought**. Offers with goods can be filled only in the buyer’s zone.
 - **Go to Offline Mode** leaves the active Trader or Buyer on the server. On the next login, Activity shows the server’s returned transaction notices for that character. The displayed time is when the notice was received. Bastion’s receipt text may omit the goods in a Barter trade.
 

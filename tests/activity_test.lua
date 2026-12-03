@@ -9,7 +9,12 @@ local host = {
   ui_function = function(name, callback) functions[name] = callback end,
 }
 package.loaded.hailstone = host
+local stock = { BazaarWnd = true, BarterWnd = false }
 package.loaded.mq = {
+  TLO = { Window = function(name)
+    assert(stock[name] ~= nil, 'unexpected stock window query')
+    return { Open = function() return stock[name] end }
+  end },
   bind = function(command, callback)
     assert(command == '/marketmule')
     registered_command = callback
@@ -29,4 +34,9 @@ assert(#functions.activity() == 0)
 host.market_activity = function() return activity_rows end
 assert(functions.state().activityAvailable == true)
 assert(functions.activity() == activity_rows)
+assert(functions.stock_open('BazaarWnd') == true)
+assert(functions.stock_open('BarterWnd') == false)
+assert(functions.stock_open('UnrelatedWnd') == false)
+package.loaded.mq.TLO.Window = nil
+assert(functions.stock_open('BazaarWnd') == nil)
 print('Market Mule activity forwarding and command registration passed.')
