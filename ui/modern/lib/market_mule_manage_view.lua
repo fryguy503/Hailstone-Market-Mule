@@ -3,27 +3,10 @@ local TRADER, BUYER, QUANTITY = "BazaarWnd", "BarterWnd", "QuantityWnd"
 local TRADER_COINS = { "BZW_Money0", "BZW_Money1", "BZW_Money2", "BZW_Money3" }
 local BUYER_COINS = { "CompensationPlat", "CompensationGold", "CompensationSilver", "CompensationCopper" }
 local WEIGHTS = { 1000, 100, 10, 1 }
-local MAX_TRADER, MAX_BUYER = 4294967295, 1000000999
+local COIN_LABELS = { "Platinum", "Gold", "Silver", "Copper" }
+local MAX_TRADER, MAX_BUYER = 4294967295, 1000000000
 local STOCK_SATCHEL = 51
 local STOCK_WARES, AUTO_REFRESH = "BZW_WaresList", "quotes.auto_refresh"
-
-local function draftText(copper)
-  if copper == 0 then return "" end
-  local whole, change = copper // 1000, copper % 1000
-  return change == 0 and tostring(whole) or (string.format("%d.%03d", whole, change):gsub("0+$", ""))
-end
-
-local function parseDraft(raw, maximum)
-  raw = raw:match("^%s*(.-)%s*$")
-  if raw == "" then return 0 end
-  local whole, change = raw:match("^(%d*)%.(%d*)$")
-  if not whole then whole, change = raw:match("^(%d+)$"), "" end
-  if not whole or #change > 3 or whole == "" and change == "" then return nil end
-  local integral = tonumber(whole) or 0
-  if integral > maximum // 1000 then return nil end
-  local amount = integral * 1000 + tonumber((change .. "000"):sub(1, 3))
-  if amount >= 0 and amount <= maximum then return math.floor(amount) end
-end
 
 local function matchingItem(a, b)
   return a and b and a.id == b.id and a.name == b.name and a.count == b.count and a.charges == b.charges
@@ -31,15 +14,39 @@ end
 
 return function(ctx)
   local API, windows, W, M, D = ctx.API, ctx.windows, ctx.W, ctx.M, ctx.D
+  local Prices = ctx.Prices
   local inventory = API.inventory
   local traderDraft, barterDraft = {}, {}
   local wares, prices, wareRevision, wareRefresh = {}, {}, nil, -1
-  local currentCharacter, selectedQuote
+  local currentCharacter, selectedQuote, rejectedSlot
+  local exactWares, observedRevision, reloadDue, refreshStatus
   local findingItem, findingGoods = false, false
   local searchDraft, goodQty = "", "1"
   local pickedGood
   local media = API.assets and API.assets.ItemIcon
   local quotePreviews, nextQuotePreview = {}, -1
+
+  local function coinDraft(copper)
+    local parts = M.Split(copper)
+    for i, value in ipairs(parts) do parts[i] = value == 0 and "" or tostring(value) end
+    return parts
+  end
+
+  local function coinEditor(id, label, coins, x, y, w, s)
+    local gap, changed = 7 * s, false
+    local shares = { 0.32, 0.22, 0.22, 0.24 }
+    local controls = w - 3 * gap
+    D.text(x, y, label, "heading", 13 * s)
+    for i, coin in ipairs(COIN_LABELS) do
+      local width = controls * shares[i]
+      D.text(x, y + 22 * s, coin, "muted", 12 * s)
+      local value, edited = D.input(id .. "-" .. coin:lower(), coins[i], x, y + 38 * s, width, 33 * s, s,
+        { hint = "0", max = 12 })
+      if edited then coins[i], changed = value, true end
+      x = x + width + gap
+    end
+    return y + 77 * s, changed
+  end
 
   local function money(screen, fields)
     local value = 0
@@ -82,7 +89,7 @@ return function(ctx)
 
   local function itemKey(row)
     local it = row.item
-    return table.concat({ row.slot, it.id or "", it.name or "", it.charges or "" }, ":")
+    return row.serial or table.concat({ row.slot, it.id or "", it.name or "", it.charges or "" }, ":")
   end
 
   local function quoteKey(item)
@@ -98,6 +105,7 @@ return function(ctx)
 
   local function nativeWares()
     local native, _, columns = M.Rows(TRADER, STOCK_WARES)
+    exactWares = columns and #columns >= 8 or false
     if not columns or #columns < 7 then return nil end
     local rows = {}
     for _, from in ipairs(native) do
@@ -105,20 +113,20 @@ return function(ctx)
       local slotIndex, id = tonumber(fields[1]), tonumber(fields[6])
       if not slotIndex or slotIndex < 0 or slotIndex > 199 or not fields[2] or fields[2] == "" then return nil end
       local slot, qty = "BZR_BazaarSlot" .. slotIndex, math.max(1, tonumber(fields[3]) or 1)
+      local serial = exactWares and fields[8] ~= "" and fields[8] or nil
       local item = inventory.SlotItem(TRADER, slot)
       rows[#rows + 1] = {
         item = { name = fields[2], id = id or (item and item.id), count = qty,
           charges = item and item.charges, icon = item and item.icon },
         name = fields[2], qty = qty, slot = slot, bag = tonumber(fields[7]),
         saved = tonumber(fields[4]), active = fields[5] == "1", tex = from.tex, uv = from.uv,
+        serial = serial, nativeIndex = from.index,
       }
     end
     return rows
   end
 
-  local function refreshWares()
-    local revision = inventory.ItemsRevision and inventory.ItemsRevision()
-    local now = ui.GetTime()
+  local function refreshWares(revision, now)
     if revision == wareRevision and now < wareRefresh then return end
     wareRevision, wareRefresh = revision, now + 0.45
     local native = nativeWares()
@@ -162,11 +170,40 @@ return function(ctx)
     M.Refresh(TRADER, STOCK_WARES)
   end
 
+  local function reloadWares()
+    if not ctx.refreshTraderModel(exactWares) then return false end
+    invalidateWares()
+    reloadDue, refreshStatus, rejectedSlot = nil, nil, nil
+    if not exactWares then prices, traderDraft = {}, {} end
+    return true
+  end
+
+  local function watchWares(revision, now, canReload)
+    if revision ~= observedRevision then
+      if observedRevision ~= nil and revision ~= nil then reloadDue = now + 0.25 end
+      observedRevision = revision
+    end
+    if exactWares and canReload and reloadDue and now >= reloadDue and ctx.stockOpen(TRADER) == false then
+      if not reloadWares() then reloadDue = now + 1 end
+    end
+  end
+
   local function focusWare()
     for _, row in ipairs(wares) do
       local _, selected = W.State(TRADER, row.slot)
       if selected then return row end
     end
+  end
+
+  local function selectWare(row)
+    local clicked
+    if row.serial then
+      clicked = windows.ListClick(TRADER, STOCK_WARES, row.nativeIndex, "left", 0)
+    else
+      clicked = windows.ClickChild(TRADER, row.slot, "left")
+    end
+    local _, selected = W.State(TRADER, row.slot)
+    return clicked and selected == true
   end
 
   local function syncTrader(row, mode)
@@ -175,10 +212,10 @@ return function(ctx)
     local live = mode == "trader" and windows.ChildState(TRADER, "BZW_Remove_Button") == true
     local stockPrice = money(TRADER, TRADER_COINS)
     if traderDraft.key ~= key then
-      traderDraft = { key = key, value = draftText(stockPrice), stock = stockPrice }
+      traderDraft = { key = key, coins = coinDraft(stockPrice), stock = stockPrice }
       prices[key] = { price = stockPrice, live = live }
     elseif traderDraft.stock ~= stockPrice and not traderDraft.changed then
-      traderDraft.value, traderDraft.stock = draftText(stockPrice), stockPrice
+      traderDraft.coins, traderDraft.stock = coinDraft(stockPrice), stockPrice
       prices[key] = { price = stockPrice, live = live }
     end
     if prices[key] then prices[key].live = live end
@@ -222,7 +259,9 @@ return function(ctx)
       return row.seller ~= "" and row.seller or "Unknown seller"
     end },
     { label = "Qty", weight = 14, align = "right", value = function(row) return row.qty end },
-    { label = "Price each", weight = 36, align = "right", value = function(row) return D.coins(row.cost) end,
+    { label = "Price each", weight = 42, align = "right", draw = function(row, x, y, w, h, s)
+      D.drawCoins(x + 5 * s, y, w - 12 * s, h, row.cost, s, { align = "right" })
+    end,
       sort = function(row) return row.cost end },
   }
 
@@ -267,7 +306,7 @@ return function(ctx)
     at = at + 80 * s
     local match = stats.low and stats.low > 0 and stats.low <= MAX_TRADER and quote.state == "fresh"
     if D.button("match-lowest", "Match lowest", x, at, 104 * s, 27 * s, s, { disabled = not match }) and match then
-      traderDraft.value, traderDraft.changed, traderDraft.problem = draftText(stats.low), true, nil
+      traderDraft.coins, traderDraft.changed, traderDraft.problem = coinDraft(stats.low), true, nil
     end
     at = at + 36 * s
     local rows = stats.rows or entry.rows
@@ -285,13 +324,12 @@ return function(ctx)
   local function wareQuote(row, x, y, w, h, s)
     local low = row.quote and row.quote.stats and row.quote.stats.low
     local stale = row.quote and row.quote.state == "stale"
-    local right = x + w - 9 * s
     local status = stale and "Stale" or (row.quote and row.quote.entry and row.quote.entry.partial and "Partial")
     if not low and row.quote and row.quote.entry then status = status or "No offers" end
     if low then status = status or "Fresh" end
-    D.text(right, y + (status and 7 or (h / s - 13) / 2) * s, D.coins(low),
-      stale and "gold" or (low and "plat" or "quiet"), 13 * s, "right", low ~= nil)
-    if status then D.text(right, y + 25 * s, status, stale and "gold" or "muted", 11 * s, "right") end
+    D.drawCoins(x + 4 * s, y + (status and 2 * s or 0), w - 13 * s, status and 24 * s or h, low, s,
+      { align = "right", color = stale and "gold" or (low and "plat" or "quiet"), bold = low ~= nil })
+    if status then D.text(x + w - 9 * s, y + 29 * s, status, stale and "gold" or "muted", 11 * s, "right") end
   end
 
   local function buyerQuote(name, x, y, w, s, setDraft)
@@ -303,13 +341,13 @@ return function(ctx)
     local count = quote and quote.rows and #quote.rows
     D.text(right, y + 13 * s, count and (count .. " active orders") or "Search to compare", "muted", 12 * s, "right")
     local at = y + 38 * s
-    pair("Highest platinum offer", quote and D.coins(quote.high) or "—", left, at, right - left, s)
-    pair("Median platinum offer", quote and D.coins(quote.median) or "—", left, at + 25 * s, right - left, s)
+    pair("Highest coin offer", quote and D.coins(quote.high) or "—", left, at, right - left, s)
+    pair("Median coin offer", quote and D.coins(quote.median) or "—", left, at + 25 * s, right - left, s)
     local controlsY = y + h - 38 * s
     D.line(left, controlsY - 5 * s, right, controlsY - 5 * s, "edge")
     local highest = quote and quote.high
-    if D.button("match-orders", "Match platinum", left, controlsY,
-        111 * s, 28 * s, s, { disabled = highest == nil }) then
+    if D.button("match-orders", "Match coins", left, controlsY,
+        111 * s, 28 * s, s, { disabled = not highest or highest > MAX_BUYER }) then
       setDraft(highest)
     end
     if D.button("details-orders", "Find Buyers", right - 122 * s, controlsY, 122 * s, 28 * s, s,
@@ -381,12 +419,18 @@ return function(ctx)
     if name ~= currentCharacter then
       currentCharacter, prices, traderDraft, wareRefresh = name, {}, {}, -1
       selectedQuote, quotePreviews, nextQuotePreview = nil, {}, -1
+      rejectedSlot = nil
+      exactWares, observedRevision, reloadDue, refreshStatus = nil, nil, nil, nil
     end
-    refreshWares()
+    local now = ui.GetTime()
+    local revision = inventory.ItemsRevision and inventory.ItemsRevision()
+    local quantityDialog = quantityOpen()
+    local canReload = not quantityDialog and ctx.canRefreshTrader(exactWares)
+    watchWares(revision, now, canReload)
+    refreshWares(revision, now)
     local selected = focusWare()
     local mode = ctx.readMode()
     syncTrader(selected, mode)
-    local now = ui.GetTime()
     if now >= nextQuotePreview then quotePreviews, nextQuotePreview = {}, now + 0.45 end
     local priced, unpriced = 0, 0
     for _, row in ipairs(wares) do
@@ -406,13 +450,28 @@ return function(ctx)
     end
     local tally = #wares .. " wares"
     if priced + unpriced == #wares and #wares > 0 then tally = ("%d priced · %d unpriced"):format(priced, unpriced) end
-    D.text(x + mainW - 12 * s, y + 19 * s, tally, "muted", 12 * s, "right")
+    local refreshX = x + mainW - 144 * s
+    D.text(refreshX - 10 * s, y + 19 * s, tally, "muted", 12 * s, "right")
+    local permitted, reason = ctx.canRefreshTrader(exactWares)
+    canReload = not quantityDialog and permitted
+    if D.button("refresh-satchels", "Refresh satchels", refreshX, y + 9 * s, 132 * s, 30 * s, s,
+        { disabled = not canReload }) and canReload then
+      if reloadWares() then
+        if not exactWares then selected = nil end
+      else
+        refreshStatus = "Could not refresh Trader’s Satchels."
+      end
+    end
+    M.Tip(quantityDialog and "Finish the open quantity dialog to refresh."
+      or reason or "Recheck the items in your Trader’s Satchels.")
+    if refreshStatus then D.text(x + 12 * s, y + 36 * s, refreshStatus, "gold", 11 * s) end
     local columns = {
       { label = "Item", weight = 34, draw = rowItem, sort = function(row) return row.name:lower() end },
       { label = "Bag", weight = 9, align = "center", value = function(row) return row.bag or "—" end },
       { label = "Qty", weight = 9, align = "right", value = function(row) return row.qty end },
-      { label = "My price each", weight = 17, align = "right", bold = true, value = function(row)
-        return row.price and row.price > 0 and D.coins(row.price) or "—"
+      { label = "My price each", weight = 17, align = "right", draw = function(row, tx, ty, tw, th, ts)
+        local copper = row.price and row.price > 0 and row.price or nil
+        D.drawCoins(tx + 4 * ts, ty, tw - 13 * ts, th, copper, ts, { align = "right", color = "text", bold = true })
       end },
       { label = "Market low", weight = 16, align = "right", draw = wareQuote },
       { label = "Status", weight = 15, draw = function(row, tx, ty, _, th, ts)
@@ -421,17 +480,25 @@ return function(ctx)
     }
     local rowHeight = math.min(math.max(62 * s, h - 62 * s), (30 + math.max(1, #wares) * 47) * s)
     local hit, inspect = D.table("ware-table", x + 10 * s, y + 50 * s, mainW - 20 * s, rowHeight, s, columns, wares,
-      { rowH = 47, headerH = 29, selected = function(row) return row == selected end })
+      { rowH = 47, headerH = 29, selected = function(row)
+        return (rejectedSlot or (selected and selected.slot)) == row.slot
+      end })
     if hit then
-      windows.ClickChild(TRADER, hit.slot, "left")
+      rejectedSlot = nil
+      if not selectWare(hit) then rejectedSlot = hit.slot end
       selected = focusWare()
       syncTrader(selected, mode)
     end
     if inspect then windows.ClickChild(TRADER, inspect.slot, "right") end
-    local item = selected and selected.item
+    local item = not rejectedSlot and selected and selected.item
     observeQuote(item)
     if #wares == 0 then D.text(x + 21 * s, y + 91 * s, "Place items in a Trader’s Satchel to list them here.", "muted", 13 * s) end
     editorWindow("price-editor", sx, y, sideW, h, s, function(ex, ey, ew)
+      if rejectedSlot then
+        D.text(ex, ey + 4 * s, "This copy could not be selected.", "heading", 14 * s)
+        D.text(ex, ey + 26 * s, "This Hailstone build may group identical wares.", "muted", 12 * s)
+        return ey + 52 * s
+      end
       if not selected then
         D.text(ex, ey + 4 * s, "Select a ware to set a price.", "muted", 13 * s)
         return ey + 32 * s
@@ -439,34 +506,43 @@ return function(ctx)
       local subtitle = (selected.bag and ("Satchel %d · "):format(selected.bag) or "Trader’s Satchel · ")
         .. selected.qty .. " available"
       editorHead(selected, subtitle, ex, ey, ew, s)
-      D.text(ex, ey + 55 * s, "Price each (pp)", "muted", 12 * s)
-      local value, changed = D.input("trade-price", traderDraft.value, ex, ey + 74 * s, ew, 33 * s, s, { max = 16 })
-      if changed then traderDraft.value, traderDraft.changed, traderDraft.problem = value, true, nil end
-      local amount = parseDraft(traderDraft.value, MAX_TRADER)
-      pair("Value of " .. selected.qty .. " at this price",
-        amount and amount > 0 and D.coins(amount * selected.qty) or "—", ex, ey + 123 * s, ew, s)
-      local nextY = ey + 152 * s
+      local bottom, changed = coinEditor("trade-price", "Price per item", traderDraft.coins, ex, ey + 55 * s, ew, s)
+      if changed then traderDraft.changed, traderDraft.problem = true, nil end
+      local amount, problem = Prices.amount(traderDraft.coins, MAX_TRADER)
+      pair("Value of " .. selected.qty,
+        amount and amount > 0 and D.coins(amount * selected.qty) or "—", ex, bottom + 8 * s, ew, s)
+      local nextY = bottom + 36 * s
       if D.button("set-price", "Set price", ex, nextY, 81 * s, 33 * s, s,
           { primary = true, disabled = not amount or amount <= 0 }) and amount and amount > 0 then
         if setMoney(TRADER, TRADER_COINS, amount) and windows.ClickChild(TRADER, "BZW_SetPrice_Button", "left") then
-          windows.ClickChild(TRADER, selected.slot, "left")
-          traderDraft.stock, traderDraft.changed, traderDraft.problem = money(TRADER, TRADER_COINS), false, nil
-          prices[itemKey(selected)] = { price = traderDraft.stock,
-            live = mode == "trader" and windows.ChildState(TRADER, "BZW_Remove_Button") == true }
+          local stillSelected = selectWare(selected)
+          if stillSelected then
+            traderDraft.stock, traderDraft.changed, traderDraft.problem = money(TRADER, TRADER_COINS), false, nil
+            prices[itemKey(selected)] = { price = traderDraft.stock,
+              live = mode == "trader" and windows.ChildState(TRADER, "BZW_Remove_Button") == true }
+          end
           invalidateWares()
-          if traderDraft.stock ~= amount then
+          if not stillSelected or traderDraft.stock ~= amount then
             traderDraft.changed, traderDraft.problem = true, "The Trader window could not save this price."
+          else
+            traderDraft.coins = coinDraft(amount)
           end
         else traderDraft.problem = "Finish the open quantity dialog before setting the price." end
       end
       if D.button("clear-price", "Clear price", ex + 90 * s, nextY, 94 * s, 33 * s, s,
           { disabled = not W.State(TRADER, "BZW_Clear_Button") and not traderDraft.changed }) then
+        local cleared = true
         if W.State(TRADER, "BZW_Clear_Button") then
-          windows.ClickChild(TRADER, "BZW_Clear_Button", "left")
+          cleared = windows.ClickChild(TRADER, "BZW_Clear_Button", "left") and selectWare(selected)
+            and money(TRADER, TRADER_COINS) == 0
           invalidateWares()
         end
-        traderDraft.value, traderDraft.stock, traderDraft.changed, traderDraft.problem = "", 0, false, nil
-        prices[itemKey(selected)] = { price = 0, live = false }
+        if cleared then
+          traderDraft.coins, traderDraft.stock, traderDraft.changed, traderDraft.problem = coinDraft(0), 0, false, nil
+          prices[itemKey(selected)] = { price = 0, live = false }
+        else
+          traderDraft.problem = "The Trader window could not clear this price."
+        end
       end
       nextY = nextY + 44 * s
       if mode == "trader" then
@@ -484,7 +560,8 @@ return function(ctx)
         D.text(ex, nextY, traderDraft.problem, "gold", 12 * s)
         nextY = nextY + 24 * s
       elseif amount == nil then
-        D.text(ex, nextY, "Enter platinum with up to three decimal places.", "gold", 12 * s)
+        D.text(ex, nextY, problem == "limit" and "Price exceeds the Trader limit." or "Enter whole numbers for each coin.",
+          "gold", 12 * s)
         nextY = nextY + 24 * s
       end
       local quote = ctx.research and ctx.research.snapshot(item) or {}
@@ -521,12 +598,12 @@ return function(ctx)
     local moneyNow = money(BUYER, BUYER_COINS)
     local quantityNow = tonumber(W.Text(BUYER, "CountEdit")) or 0
     if barterDraft.key ~= key then
-      barterDraft = { key = key, value = draftText(moneyNow),
+      barterDraft = { key = key, coins = coinDraft(moneyNow),
         qty = quantityNow > 0 and tostring(quantityNow) or "1", stock = moneyNow, stockQty = quantityNow, goodsEdits = {} }
       findingGoods, pickedGood, goodQty = false, nil, "1"
     else
       if not barterDraft.moneyChanged and barterDraft.stock ~= moneyNow then
-        barterDraft.value, barterDraft.stock = draftText(moneyNow), moneyNow
+        barterDraft.coins, barterDraft.stock = coinDraft(moneyNow), moneyNow
       end
       if not barterDraft.qtyChanged and barterDraft.stockQty ~= quantityNow then
         barterDraft.qty, barterDraft.stockQty = tostring(quantityNow), quantityNow
@@ -746,16 +823,32 @@ return function(ctx)
       barterDraft, findingGoods, pickedGood = {}, false, nil
     end
     local tableHeight = math.max(64 * s, math.min(h - 122 * s, (30 + math.max(1, #lines) * 47) * s))
+    local function savedGoods(line)
+      if not line.goods then return nil end
+      if selected == line and not barterDraft.goodsChanged and #goods > 0 then return goods end
+    end
+    local function drawOffer(line, cx, cy, cw, ch, scale, multiplier)
+      local amount = line.price > 0 and line.price * multiplier or nil
+      local hasGoods = line.goods
+      if amount or not hasGoods then
+        D.drawCoins(cx + 4 * scale, cy + (hasGoods and 2 * scale or 0), cw - 13 * scale,
+          hasGoods and 24 * scale or ch, amount, scale, { align = "right", color = "text", bold = true })
+      end
+      if hasGoods then
+        local known = savedGoods(line)
+        local label = known and goodsText(known, multiplier) or "Trade goods"
+        D.text(cx + cw - 9 * scale, cy + (amount and 29 * scale or (ch - 12 * scale) / 2), label,
+          "muted", 12 * scale, "right")
+      end
+    end
     local columns = {
       { label = "Item", weight = 34, draw = rowItem, sort = function(line) return line.name:lower() end },
       { label = "Wanted", weight = 10, align = "right", value = function(line) return line.qty end },
-      { label = "Offer each", weight = 20, align = "right", bold = true, value = function(line)
-        local known = selected == line and not barterDraft.goodsChanged and line.goods and #goods > 0 and goods or nil
-        return offerText(line.price, line.goods, 1, known)
+      { label = "Offer each", weight = 20, align = "right", draw = function(line, cx, cy, cw, ch, scale)
+        drawOffer(line, cx, cy, cw, ch, scale, 1)
       end },
-      { label = "Order total", weight = 26, align = "right", bold = true, value = function(line)
-        local known = selected == line and not barterDraft.goodsChanged and line.goods and #goods > 0 and goods or nil
-        return offerText(line.price, line.goods, line.qty, known)
+      { label = "Order total", weight = 26, align = "right", draw = function(line, cx, cy, cw, ch, scale)
+        drawOffer(line, cx, cy, cw, ch, scale, line.qty)
       end },
       { label = "Status", weight = 10, draw = function(line, tx, ty, _, th, ts)
         local live = line.enabled and mode == "barter"
@@ -763,7 +856,11 @@ return function(ctx)
       end },
     }
     local hit = D.table("buy-lines", x + 10 * s, y + 53 * s, mainW - 20 * s, tableHeight, s, columns, lines,
-      { rowH = 47, headerH = 29, selected = function(line) return line == selected end })
+      { rowH = 47, headerH = 29, selected = function(line) return line == selected end, tooltip = function(line)
+        local known = savedGoods(line)
+        return offerText(line.price, line.goods, 1, known) .. " each\n"
+          .. offerText(line.price, line.goods, line.qty, known) .. " total"
+      end })
     if hit then
       windows.ListClick(BUYER, "BuyLineList", hit.index, "left", 0)
       selected, row, findingItem = hit, hit, false
@@ -772,7 +869,7 @@ return function(ctx)
     end
     if #lines == 0 then D.text(x + 21 * s, y + 94 * s, "Create a Buy Line for an item you want.", "muted", 13 * s) end
     local reserveY = y + 70 * s + tableHeight
-    pair(mode == "barter" and "Platinum committed to orders" or "Platinum needed to begin Barter",
+    pair(mode == "barter" and "Coin committed to orders" or "Coin needed to begin Barter",
       D.coins(orderTotal), x + 12 * s, reserveY, mainW - 24 * s, s)
     pair(mode == "barter" and "Trade goods committed to orders" or "Trade goods needed to begin Barter",
       hasTradeGoods and "See Buy Lines" or "—", x + 12 * s, reserveY + 24 * s, mainW - 24 * s, s)
@@ -784,22 +881,24 @@ return function(ctx)
       end
       local editing = selected ~= nil
       editorHead(row, "Buy Line", ex, ey, ew, s)
-      local half = (ew - 8 * s) / 2
-      D.text(ex, ey + 55 * s, "Quantity wanted", "muted", 12 * s)
-      D.text(ex + half + 8 * s, ey + 55 * s, "Platinum each (pp)", "muted", 12 * s)
-      local q, qChanged = D.input("wanted-qty", barterDraft.qty, ex, ey + 74 * s, half, 33 * s, s, { max = 3 })
+      D.text(ex, ey + 63 * s, "Quantity wanted", "muted", 12 * s)
+      local q, qChanged = D.input("wanted-qty", barterDraft.qty, ex + ew - 86 * s, ey + 52 * s, 86 * s, 33 * s, s, { max = 3 })
       if qChanged then barterDraft.qty, barterDraft.qtyChanged, barterDraft.problem = q, true, nil end
-      local p, pChanged = D.input("offer-price", barterDraft.value, ex + half + 8 * s, ey + 74 * s, half, 33 * s, s,
-        { max = 16 })
-      if pChanged then barterDraft.value, barterDraft.moneyChanged, barterDraft.problem = p, true, nil end
-      local at = goodsEditor(goods, ex, ey + 128 * s, ew, s) + 18 * s
-      local amount = parseDraft(barterDraft.value, MAX_BUYER)
+      local bottom, changed = coinEditor("offer-price", "Coin offer per item", barterDraft.coins, ex, ey + 99 * s, ew, s)
+      if changed then barterDraft.moneyChanged, barterDraft.problem = true, nil end
+      local amount, problem = Prices.amount(barterDraft.coins, MAX_BUYER)
+      if not amount then
+        D.text(ex, bottom, problem == "limit" and "Offer exceeds the Barter limit." or "Enter whole numbers for each coin.",
+          "gold", 12 * s)
+        bottom = bottom + 21 * s
+      end
+      local at = goodsEditor(goods, ex, bottom + 7 * s, ew, s) + 18 * s
       local qty = tonumber(barterDraft.qty)
       local validQty = qty and barterDraft.qty:match("^%d+$") and qty >= 1 and qty <= 999
       local total = amount and validQty and offerText(amount, #goods > 0, qty, goods) or "—"
       pair("Order total", total, ex, at, ew, s)
       at = buyerQuote(row.name, ex, at + 28 * s, ew, s, function(proposal)
-        barterDraft.value, barterDraft.moneyChanged, barterDraft.problem = draftText(proposal), true, nil
+        barterDraft.coins, barterDraft.moneyChanged, barterDraft.problem = coinDraft(proposal), true, nil
       end) + 12 * s
       local action = editing and "BuyLineModifyButton" or "BuyLineAddButton"
       local canSave = amount and validQty and (amount > 0 or #goods > 0) and W.State(BUYER, action)
@@ -811,7 +910,7 @@ return function(ctx)
           { primary = true, disabled = not canSave }) and canSave then
         if setMoney(BUYER, BUYER_COINS, amount) and windows.SetText(BUYER, "CountEdit", tostring(qty))
             and windows.ClickChild(BUYER, action, "left") then
-          barterDraft.problem = nil
+          barterDraft.coins, barterDraft.problem = coinDraft(amount), nil
           M.Refresh(BUYER, "BuyLineList")
         else barterDraft.problem = "Finish the open quantity dialog before saving." end
       end
@@ -845,10 +944,12 @@ return function(ctx)
   local function reset()
     wares, prices, wareRevision, wareRefresh = {}, {}, nil, -1
     traderDraft, barterDraft = {}, {}
+    rejectedSlot = nil
+    exactWares, observedRevision, reloadDue, refreshStatus = nil, nil, nil, nil
     observeQuote(nil)
     quotePreviews, nextQuotePreview = {}, -1
     findingItem, findingGoods, pickedGood = false, false, nil
   end
 
-  return { trader = drawTrader, barter = drawBarter, reset = reset }
+  return { trader = drawTrader, barter = drawBarter, reset = reset, hasExactWares = function() return exactWares end }
 end

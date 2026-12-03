@@ -152,12 +152,46 @@ local function separatedInteger(value)
   return (digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
 end
 
+local coinUnits = { { 1000, "pp" }, { 100, "gp" }, { 10, "sp" }, { 1, "cp" } }
+
 function D.coins(copper)
   if copper == nil then return "—" end
   local amount = math.floor(math.abs(copper) + 0.5)
-  local cents = amount % 1000
-  local fraction = cents ~= 0 and string.format(".%03d", cents):gsub("0+$", "") or ""
-  return (copper < 0 and "−" or "") .. separatedInteger(amount // 1000) .. fraction .. " pp"
+  local parts = {}
+  for _, unit in ipairs(coinUnits) do
+    local count = amount // unit[1]
+    if count > 0 then parts[#parts + 1] = separatedInteger(count) .. " " .. unit[2] end
+    amount = amount % unit[1]
+  end
+  return (copper < 0 and "−" or "") .. (#parts > 0 and table.concat(parts, " ") or "0 cp")
+end
+
+function D.drawCoins(x, y, w, h, copper, s, opts)
+  if w <= 0 or h <= 0 then return end
+  opts = opts or {}
+  local value = D.coins(copper)
+  local size = (opts.font or 13) * s
+  local first, second, width = value, nil, D.measure(value, size)
+  if width > w and h >= 20 * s then
+    local leading, trailing = value:match("^(%S+ %S+) (.+)$")
+    if leading then
+      first, second = leading, trailing
+      width = math.max(D.measure(first, size), D.measure(second, size))
+    end
+  end
+  if width > w then size = math.max(9 * s, size * w / width) end
+  size = math.min(size, h / (second and 2 or 1))
+  local anchor = opts.align == "right" and x + w or opts.align == "center" and x + w / 2 or x
+  local top = y + (h - size * (second and 2 or 1)) / 2
+  local color = opts.color or "plat"
+  ui.PushClipRect(x, y, x + w + 1, y + h, true)
+  D.text(anchor, top, first, color, size, opts.align, opts.bold)
+  if second then D.text(anchor, top + size, second, color, size, opts.align, opts.bold) end
+  ui.PopClipRect()
+  if (D.measure(first, size) > w or second and D.measure(second, size) > w)
+      and ui.IsMouseHoveringRect and ui.IsMouseHoveringRect(x, y, x + w, y + h) then
+    ui.SetTooltip(value)
+  end
 end
 
 local activeInputs = {}

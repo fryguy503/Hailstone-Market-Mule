@@ -193,14 +193,19 @@ return function(ctx)
         local textX = left + 55 * s
         local amount = D.coins(entry.high)
         local right = left + width - 8 * s
-        local priceWidth = math.max(57 * s, D.measure(amount, 14 * s) + 8 * s)
-        if hovered and D.measure(entry.name, 14 * s) > right - textX - priceWidth then
+        local offerWidth = D.measure("Best offer", 12 * s)
+        local nameWidth = right - textX - offerWidth - 8 * s
+        local count = textCount(#entry.rows, "order", "orders")
+        local available = right - textX - D.measure(count, 12 * s) - 8 * s
+        local priceWidth = math.min(available, math.max(offerWidth, D.measure(amount, 14 * s)))
+        if hovered and D.measure(entry.name, 14 * s) > nameWidth then
           ui.SetTooltip(entry.name)
         end
-        fitText(textX, cy + 10 * s, right - textX - priceWidth, entry.name, "text", 14 * s, true)
-        D.text(textX, cy + 30 * s, textCount(#entry.rows, "order", "orders"), "muted", 12 * s)
+        fitText(textX, cy + 10 * s, nameWidth, entry.name, "text", 14 * s, true)
+        D.text(textX, cy + 30 * s, count, "muted", 12 * s)
         D.text(right, cy + 10 * s, "Best offer", "muted", 12 * s, "right")
-        D.text(right, cy + 29 * s, amount, "plat", 14 * s, "right", true)
+        D.drawCoins(right - priceWidth, cy + 25 * s, priceWidth, 28 * s,
+          entry.high, s, { align = "right", font = 14 })
       end
       ui.SetCursorScreenPos(left, top + #model.groups * stride - scroll - 1)
       ui.Dummy(1, 1)
@@ -220,14 +225,8 @@ return function(ctx)
       local cx = x + (i - 1) * (cardWidth + gap)
       D.box(cx, y, cardWidth, 58 * s, i == 1 and matched or metricBg, i == 1 and matchedEdge or "edge", 4 * s)
       fitText(cx + 10 * s, y + 8 * s, cardWidth - 18 * s, card[1], "muted", 12 * s)
-      local amount = D.coins(card[2])
-      local major, unit = amount:match("^(.-)%s+(pp)$")
-      if major and D.measure(amount, 18 * s) < cardWidth - 17 * s then
-        D.text(cx + 10 * s, y + 28 * s, major, i == 1 and "heading" or "text", 19 * s, nil, true)
-        D.text(cx + 15 * s + D.measure(major, 19 * s), y + 34 * s, unit, "quiet", 11 * s)
-      else
-        fitText(cx + 10 * s, y + 29 * s, cardWidth - 18 * s, amount, i == 1 and "heading" or "text", 16 * s, true)
-      end
+      D.drawCoins(cx + 10 * s, y + 23 * s, cardWidth - 18 * s, 32 * s, card[2], s,
+        { font = 16, color = i == 1 and "heading" or "text", bold = true })
     end
   end
 
@@ -257,8 +256,9 @@ return function(ctx)
       { label = "Buyer", weight = 3.1, value = buyer, sort = buyer },
       { label = "Wanted", weight = 1.15, align = "right",
         value = function(row) return row.texts[3] or "" end, sort = quantity },
-      { label = "Offer each", weight = 2.2, align = "right",
-        value = function(row) return D.coins(price(row)) end, color = "plat", sort = price },
+      { label = "Offer each", weight = 2.2, align = "right", sort = price, draw = function(row, cx, cy, cw, ch, cs)
+        D.drawCoins(cx + 9 * cs, cy, cw - 18 * cs, ch, price(row), cs, { align = "right" })
+      end },
       { label = "Trade goods each", weight = 3.55, value = function(row)
         if knownGoods[row.index] == nil then knownGoods[row.index] = goodsText(nativeSelected, row) end
         return knownGoods[row.index]

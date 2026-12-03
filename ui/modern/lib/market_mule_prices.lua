@@ -1,5 +1,20 @@
 -- SPDX-License-Identifier: MIT
 local Prices = {}
+local coinWeights = { 1000, 100, 10, 1 }
+
+function Prices.amount(coins, maximum)
+  local amount = 0
+  for i, weight in ipairs(coinWeights) do
+    local text = coins[i]:match("^%s*(.-)%s*$")
+    if text ~= "" then
+      if not text:match("^%d+$") then return nil, "invalid" end
+      local value = math.tointeger(tonumber(text))
+      if not value or value > (maximum - amount) // weight then return nil, "limit" end
+      amount = amount + value * weight
+    end
+  end
+  return amount
+end
 
 function Prices.listing(row)
   local text = row.texts

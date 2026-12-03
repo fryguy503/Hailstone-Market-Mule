@@ -38,13 +38,13 @@ local function readMode()
   if windows.ChildState(BUYER, "OfflineModeButton") == true then return "barter" end
 end
 
-local function openModel(screen)
+local function openModel(screen, quiet)
   local before = stockOpen(screen)
   if before or prepared[screen] then return true end
   if screen == TRADER and readMode() == "trader" then return true end
   if screen == BUYER and readMode() == "barter" then return true end
   windows.Show(screen, true)
-  focus = true
+  if not quiet then focus = true end
   local opened = stockOpen(screen)
   if opened == false then return false end
   -- Only hide a window we just opened ourselves. Barter Search must stay open to
@@ -56,8 +56,29 @@ local function openModel(screen)
   return true
 end
 
+local function canRefreshTrader(native)
+  if readMode() == "trader" then return false, "End Trader to reload your satchels. Sales still update the active list." end
+  if ui.GetTime() < startUntil or pendingSwitch then return false, "Wait for the market mode to finish changing." end
+  if native then
+    if windows.ChildState(TRADER, "BZW_RefreshWares_Button") == true then return true end
+    return false, "Satchel refresh is available in the Bazaar while Trader is inactive."
+  end
+  local legacyOpen = stockOpen(TRADER)
+  if legacyOpen == false then return true end
+  return false, legacyOpen and "Close the legacy Trader window before refreshing." or "Enable Window access to refresh safely."
+end
+
+local function refreshTraderModel(native)
+  if not canRefreshTrader(native) then return false end
+  if native then return windows.ClickChild(TRADER, "BZW_RefreshWares_Button", "left") end
+  prepared[TRADER] = nil
+  return openModel(TRADER, true)
+end
+
 local function selectView(tab)
-  if tab == "trader" and view ~= tab and readMode() ~= "trader" then prepared[TRADER] = nil end
+  if tab == "trader" and view ~= tab and readMode() ~= "trader" and not manage.hasExactWares() then
+    prepared[TRADER] = nil
+  end
   view = tab
   if tab == "trader" then openModel(TRADER)
   elseif tab == "barter" then openModel(BUYER)
@@ -73,6 +94,7 @@ end
 local ctx = {
   API = API, D = D, W = W, M = M, Prices = Prices, windows = windows, stockOpen = stockOpen,
   openModel = openModel, shown = shown, readMode = readMode, characterKey = characterKey,
+  canRefreshTrader = canRefreshTrader, refreshTraderModel = refreshTraderModel,
   compare = function(name) view = "buyers"; market.compare(name) end,
   marketStats = function(name) return market.quote(name, characterKey()) end,
 }
@@ -244,7 +266,9 @@ local activityColumns = {
       D.text(x + 9 * s, y + (h - 13 * s) / 2, row.source, "text", 13 * s)
     end
   end },
-  { label = "Platinum", weight = 1.45, align = "right", value = function(row) return D.coins(row.amount) end },
+  { label = "Coins", weight = 1.45, align = "right", draw = function(row, x, y, w, h, s)
+    D.drawCoins(x + 9 * s, y, w - 18 * s, h, row.amount, s, { align = "right", color = "text" })
+  end },
 }
 
 local function drawActivity(x, y, w, h, s)
@@ -296,17 +320,23 @@ local function draw(x, y, w, h, scale)
   D.box(x + 1, footerY, w - 2, 15 * s, "footer")
   D.line(x + 1, footerY, x + w - 1, footerY, "edge")
   D.icon("dot", x + 16 * s, footerY + 18 * s, 6 * s, "accent")
-  D.text(x + 29 * s, footerY + 15 * s, notice or "Bazaar", "muted", 12 * s)
+  local right = x + w - 16 * s
+  local noticeRight = right
   local p, g, silver, c
   if API.character and API.character.Money then p, g, silver, c = API.character.Money() end
   if p then
     local value = D.coins(p * 1000 + (g or 0) * 100 + (silver or 0) * 10 + (c or 0))
-    local right = x + w - 16 * s
+    local label = "Available coins"
     D.text(right, footerY + 15 * s, value, "plat", 12 * s, "right")
     local labelX = right - D.measure(value, 12 * s) - 8 * s
-    D.text(labelX, footerY + 15 * s, "Available platinum", "muted", 12 * s, "right")
-    D.icon("coin", labelX - D.measure("Available platinum", 12 * s) - 20 * s, footerY + 13 * s, 15 * s, "gold")
+    local iconX = labelX - D.measure(label, 12 * s) - 20 * s
+    D.text(labelX, footerY + 15 * s, label, "muted", 12 * s, "right")
+    D.icon("coin", iconX, footerY + 13 * s, 15 * s, "gold")
+    noticeRight = iconX - 8 * s
   end
+  ui.PushClipRect(x + 29 * s, footerY, noticeRight, y + h, true)
+  D.text(x + 29 * s, footerY + 15 * s, notice or "Bazaar", "muted", 12 * s)
+  ui.PopClipRect()
 end
 
 local function fit(w, h, s)
