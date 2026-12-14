@@ -12,7 +12,11 @@ local transport = Query {
   W = { Text = function(_, key) return text[key] or "" end },
   Prices = Prices,
   stockOpen = function() return legacy end,
-  openModel = function() return true end,
+  openModel = function()
+    -- AboutToShow resets the draft before the Default button is clicked.
+    text[nameField], text.BZR_MinPriceInput, text.BZR_MaxResultsPerTraderInput, choice = "", "0", "200", 0
+    return true
+  end,
   windows = {
     ChildState = function(_, key) assert(key == queryButton); return not busy end,
     ComboInfo = function() return {}, choice end,
@@ -140,7 +144,47 @@ for i = 1, 200 do returned[i] = listing("Ruby " .. i, "Tarn", 1, 100) end
 matches, partial = transport.results(ruby, { term = "ruby" })
 assert(#matches == 0 and partial, "a returned catalog-name cap marks the search partial")
 
+returned = { listing("Ruby", "Tarn", 1, 4), listing("Ruby", "Other", 3, 1) }
+returned[2][4], returned[2][7] = nil, "1"
+matches, partial = transport.results(ruby, { term = "ruby" })
+assert(partial and #matches == 1 and matches[1].cost == 4000, "missing platinum must not become a 1 cp offer")
+returned = { returned[2] }
+local invalid, _, message = transport.results(ruby, { term = "ruby" })
+assert(not invalid and message:find("incomplete"), "preserve the previous quote when all rows are incomplete")
+busy = false
+research.refresh(diamond)
+tick(350, diamond)
+assert(research.pending())
+tick(363, diamond)
+research.select(ruby)
+tick(376, ruby)
+assert(not research.snapshot(ruby).searching and research.snapshot(ruby).error:find("previous search"))
+busy = false
+tick(377, ruby)
+assert(not research.pending() and #writes == 3, "do not publish the late search")
+
 cache = {}
 research.setScope("Other World", "TestTrader")
 assert(research.snapshot(diamond).state == "missing")
+returned = {}
+for i = 1, 1024 do returned[i] = listing("Ruby", "Merchant", 1, i) end
+matches, partial = transport.results(ruby, { term = "ruby" })
+assert(#matches == 1024 and not partial)
+returned[1025] = listing("Ruby", "Merchant", 1, 1025)
+matches, partial = transport.results(ruby, { term = "ruby" })
+assert(#matches == 1024 and partial and matches[1024].cost == 1024000)
+
+local loads = 0
+transport.load = function(item)
+  loads = loads + 1
+  if item.name:find("Full") then return { when = transport.wall(), rows = matches } end
+end
+for i = 1, 5 do assert(research.snapshot({ name = "Full" .. i }).stats.count == 1024) end
+assert(research.snapshot({ name = "Full2" }).stats.count == 1024 and loads == 5)
+assert(research.snapshot({ name = "Full1" }).stats.count == 1024 and loads == 6, "evicted quotes reload on demand")
+for i = 1, 300 do research.snapshot({ name = "Empty" .. i }) end
+for i = 101, 300 do research.snapshot({ name = "Empty" .. i }) end
+assert(loads == 306, "a full satchel list does not repeatedly cross the bridge")
+research.snapshot({ name = "Empty1" })
+assert(loads == 307, "negative lookups are bounded too")
 print("Market Mule Bazaar transport, pricing, freshness, and scheduling passed.")

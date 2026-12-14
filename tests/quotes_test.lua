@@ -32,6 +32,8 @@ assert(cache:status(quote, 300, now - 1) == 'stale')
 
 -- An invalid, sparse or older completion cannot replace a good result.
 assert(not cache:put(scope, item, { { name = 'Velium Bar', seller = 'Bob', qty = -1, cost = 1000 } }, false))
+assert(not cache:put(scope, item, { { name = 'Ruby', seller = 'Bob', qty = 1, cost = 1000 } }, false))
+assert(not cache:put(scope, item, { { name = 'Velium Bar', seller = 'Bob', qty = 1, cost = 0 } }, false))
 assert(not cache:put(scope, item, { [2] = row }, false))
 assert(not cache:put(scope, item, nil, false))
 assert(not cache:put(scope, item, {}, false, now - 10))
@@ -46,6 +48,14 @@ assert(#restored:get(scope, item).rows == 0)
 assert(restored:get(scope, item).when == now)
 assert(restored:status(restored:get(scope, item), 300) == 'fresh')
 assert(restored:get(scope, catalogItem).partial and not restored:get(other, item))
+
+-- A future-dated quote is not allowed to block current prices after a clock correction.
+local before = now - 900
+local corrected = Quotes.new { clock = function() return before end, load = function() return saved end }
+assert(not corrected:get(scope, item))
+now = before
+assert(restored:put(scope, item, { row }, false))
+assert(restored:get(scope, item).when == now and not restored:get(scope, catalogItem))
 
 local fails = true
 local retry = Quotes.new {
@@ -95,6 +105,62 @@ assert(#merged:get(scope, item).rows == 1 and #merged:get(other, item).rows == 0
 files[newerFile] = 'truncated'
 local recovered = Quotes.open(mq)
 assert(#recovered:get(scope, item).rows == 1 and not recovered:get(other, item))
+
+-- A quote arriving during a time-sliced save needs a second write. A failed
+-- save must also leave the current snapshot pending.
+local pending = Quotes.open(mq, true)
+local originalPickle, attempts = mq.pickle, 0
+mq.pickle = function(path, data)
+  attempts = attempts + 1
+  if attempts == 1 then return false end
+  if attempts == 2 then assert(pending:put(other, item, { row }, true)) end
+  originalPickle(path, data)
+end
+assert(pending:put(scope, item, {}, false))
+assert(pending:get(scope, item) and attempts == 0)
+assert(not pending:flush() and attempts == 1)
+assert(pending:flush() and attempts == 2)
+assert(not Quotes.open(mq):get(other, item))
+assert(pending:flush() and attempts == 3)
+assert(Quotes.open(mq):get(other, item).partial)
+assert(pending:flush() and attempts == 3)
+
+-- A second client with an older view of a same-second result must not
+-- overwrite the replacement when it saves a different item.
+mq.pickle = originalPickle
+local stale = Quotes.open(mq)
+assert(pending:put(scope, item, { row }, false) and pending:flush())
+assert(stale:put(scope, catalogItem, {}, false))
+local latest = Quotes.open(mq)
+assert(#latest:get(scope, item).rows == 1 and latest:get(scope, catalogItem))
+
+-- Upgrade a real v1 row table and preserve all fields through a v2 reload.
+local rare = Quotes.key('Étoile "Sea"')
+files = {
+  [firstFile] = { generation = 42, content = { version = 1, entries = {
+    { scope = scope, key = rare, when = now, partial = true, rows = {
+      { name = 'Étoile "Sea"', seller = '', qty = 2, cost = 4294967295 },
+      { name = 'Étoile "Sea"', seller = 'A\\B', qty = 4294967295, cost = 1 },
+    } },
+  } } },
+}
+local legacy = Quotes.open(mq)
+assert(legacy:get(scope, rare).rows[1].cost == 4294967295)
+assert(legacy:put(scope, item, {}, false))
+assert(files[firstFile].content.version == 1 and files[newerFile].content.version == 2)
+assert(files[newerFile].generation == 43)
+local upgraded = Quotes.open(mq)
+local retained = upgraded:get(scope, rare)
+assert(retained.when == now and retained.partial and #retained.rows == 2)
+assert(retained.rows[1].seller == '' and retained.rows[1].qty == 2 and retained.rows[1].cost == 4294967295)
+assert(retained.rows[2].name == 'Étoile "Sea"' and retained.rows[2].seller == 'A\\B')
+assert(retained.rows[2].qty == 4294967295 and retained.rows[2].cost == 1)
+assert(#upgraded:get(scope, item).rows == 0)
+for _, entry in ipairs(files[newerFile].content.entries) do
+  if entry.key == rare then entry.rows = entry.rows:sub(1, -2) end
+end
+local damaged = Quotes.open(mq)
+assert(not damaged:get(scope, rare) and damaged:get(scope, item))
 dofile, os.time = originalDofile, originalClock
 
 print('Market Mule quote cache tests passed')

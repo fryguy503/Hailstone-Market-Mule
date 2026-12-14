@@ -18,6 +18,7 @@ for name, rgb in pairs(tokens) do
   D.colors[name] = { (rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, 1 }
 end
 
+local empty = {}
 local function rgba(color, alpha)
   local v = type(color) == "string" and D.colors[color] or color
   v = v or D.colors.text
@@ -105,7 +106,7 @@ function D.item(x, y, size, texture, u0, v0, u1, v1)
 end
 
 function D.button(id, label, x, y, w, h, s, opts)
-  opts = opts or {}
+  opts = opts or empty
   local font = (opts.font or 13) * s
   local icon = opts.icon and 15 * s or 0
   local gap = icon > 0 and 7 * s or 0
@@ -154,8 +155,11 @@ end
 
 local coinUnits = { { 1000, "pp" }, { 100, "gp" }, { 10, "sp" }, { 1, "cp" } }
 
+-- Bound the cache even when the player pages through thousands of offers.
+local formatted, formattedCount = {}, 0
 function D.coins(copper)
   if copper == nil then return "—" end
+  if formatted[copper] then return formatted[copper] end
   local amount = math.floor(math.abs(copper) + 0.5)
   local parts = {}
   for _, unit in ipairs(coinUnits) do
@@ -163,12 +167,15 @@ function D.coins(copper)
     if count > 0 then parts[#parts + 1] = separatedInteger(count) .. " " .. unit[2] end
     amount = amount % unit[1]
   end
-  return (copper < 0 and "−" or "") .. (#parts > 0 and table.concat(parts, " ") or "0 cp")
+  local label = (copper < 0 and "−" or "") .. (#parts > 0 and table.concat(parts, " ") or "0 cp")
+  if formattedCount >= 512 then formatted, formattedCount = {}, 0 end
+  formatted[copper], formattedCount = label, formattedCount + 1
+  return label
 end
 
 function D.drawCoins(x, y, w, h, copper, s, opts)
   if w <= 0 or h <= 0 then return end
-  opts = opts or {}
+  opts = opts or empty
   local value = D.coins(copper)
   local size = (opts.font or 13) * s
   local first, second, width = value, nil, D.measure(value, size)
@@ -179,7 +186,8 @@ function D.drawCoins(x, y, w, h, copper, s, opts)
       width = math.max(D.measure(first, size), D.measure(second, size))
     end
   end
-  if width > w then size = math.max(9 * s, size * w / width) end
+  local mayClip = width > w
+  if mayClip then size = math.max(9 * s, size * w / width) end
   size = math.min(size, h / (second and 2 or 1))
   local anchor = opts.align == "right" and x + w or opts.align == "center" and x + w / 2 or x
   local top = y + (h - size * (second and 2 or 1)) / 2
@@ -188,7 +196,7 @@ function D.drawCoins(x, y, w, h, copper, s, opts)
   D.text(anchor, top, first, color, size, opts.align, opts.bold)
   if second then D.text(anchor, top + size, second, color, size, opts.align, opts.bold) end
   ui.PopClipRect()
-  if (D.measure(first, size) > w or second and D.measure(second, size) > w)
+  if mayClip and (D.measure(first, size) > w or second and D.measure(second, size) > w)
       and ui.IsMouseHoveringRect and ui.IsMouseHoveringRect(x, y, x + w, y + h) then
     ui.SetTooltip(value)
   end
@@ -196,7 +204,7 @@ end
 
 local activeInputs = {}
 function D.input(id, value, x, y, w, h, s, opts)
-  opts = opts or {}
+  opts = opts or empty
   if id:sub(1, 2) ~= "##" then id = "##" .. id end
   local focused = opts.focus or false
   local lead = opts.icon and 31 * s or 10 * s
@@ -216,7 +224,7 @@ function D.input(id, value, x, y, w, h, s, opts)
   end
   local active = ui.IsItemActive()
   local submitted = (active or activeInputs[id]) and ui.IsKeyPressed(ui.Key.Enter)
-  activeInputs[id] = active
+  activeInputs[id] = active or nil
   ui.PopStyleVar(2)
   ui.PopStyleColor(1)
   D.box(x, y, w, h, nil, active and "primaryEdge" or "control", 4 * s)
@@ -238,8 +246,37 @@ function D.scroll(id, x, y, w, h, s, fits)
 end
 
 local sorts = {}
+function D.reset()
+  sorts, activeInputs = {}, {}
+end
+
+local function ordered(state, rows, sort, cacheOrder)
+  if not sort or #rows < 2 then
+    state.source, state.order = nil, nil
+    return rows
+  end
+  -- Only immutable snapshots opt in. Stock lists can change in place.
+  if cacheOrder and state.source == rows and state.sortedCol == state.col and state.sortedDesc == state.desc then
+    return state.order
+  end
+  local order = {}
+  for i, row in ipairs(rows) do order[i] = { row = row, i = i, value = sort(row) } end
+  table.sort(order, function(a, b)
+    if a.value == b.value then return a.i < b.i end
+    if state.desc then return b.value < a.value end
+    return a.value < b.value
+  end)
+  for i, entry in ipairs(order) do order[i] = entry.row end
+  if cacheOrder then
+    state.source, state.order, state.sortedCol, state.sortedDesc = rows, order, state.col, state.desc
+  else
+    state.source, state.order = nil, nil
+  end
+  return order
+end
+
 function D.table(id, x, y, w, maxH, s, cols, rows, opts)
-  opts = opts or {}
+  opts = opts or empty
   local headerH, rowH = (opts.headerH or 30) * s, (opts.rowH or 31) * s
   local fullH = headerH + #rows * rowH
   local total = math.min(maxH, fullH + 1)
@@ -247,16 +284,19 @@ function D.table(id, x, y, w, maxH, s, cols, rows, opts)
   if total < headerH or w <= 0 then return end
   local state = sorts[id]
   if not state then
-    state = { col = opts.sortColumn, desc = opts.descending == true }
+    state = { col = opts.sortColumn, desc = opts.descending == true, positions = {} }
     sorts[id] = state
   end
-  local positions, weights = {}, 0
+  local positions, weights = state.positions, 0
+  local resetScroll = opts.resetScroll
   for _, col in ipairs(cols) do weights = weights + (col.weight or 1) end
   local usable = w - 2 - (fits and 0 or 11 * s)
   local cursor = 0
   for i, col in ipairs(cols) do
     local width = usable * (col.weight or 1) / weights
-    positions[i] = { x = cursor, w = width }
+    local p = positions[i] or {}
+    p.x, p.w = cursor, width
+    positions[i] = p
     cursor = cursor + width
   end
   D.box(x, y, w, total, "inset", "edge", 4 * s)
@@ -267,6 +307,7 @@ function D.table(id, x, y, w, maxH, s, cols, rows, opts)
     if col.sort then
       local click = D.hit(id .. "-heading-" .. i, left, y, p.w, headerH)
       if click then
+        resetScroll = true
         if state.col == i then state.desc = not state.desc else state.col, state.desc = i, false end
       end
     end
@@ -274,24 +315,20 @@ function D.table(id, x, y, w, maxH, s, cols, rows, opts)
     if state.col == i and col.sort then label = label .. (state.desc and " ↓" or " ↑") end
     ui.PushClipRect(left + 1, y, left + p.w - 1, y + headerH, true)
     local anchor = col.align == "right" and left + p.w - 9 * s or col.align == "center" and left + p.w / 2 or left + 9 * s
-    D.text(anchor, y + (headerH - 12 * s) / 2, label, "muted", 12 * s, col.align)
+    local size = 12 * s
+    if col.sort and D.measure(label, size) > p.w - 12 * s then
+      size = math.max(10 * s, size * (p.w - 12 * s) / D.measure(label, size))
+    end
+    D.text(anchor, y + (headerH - size) / 2, label, state.col == i and "accent" or "muted", size, col.align)
     ui.PopClipRect()
   end
   if #rows == 0 or total <= headerH + 1 then return end
 
-  local order = rows
   local sort = state.col and cols[state.col] and cols[state.col].sort
-  if sort and #rows > 1 then
-    order = {}
-    for i, row in ipairs(rows) do order[i] = { row = row, i = i, value = sort(row) } end
-    table.sort(order, function(a, b)
-      if a.value == b.value then return a.i < b.i end
-      if state.desc then return b.value < a.value end
-      return a.value < b.value
-    end)
-  end
+  local order = ordered(state, rows, sort, opts.cacheOrder)
   local clicked, rightClicked
   if D.scroll(id .. "-body", x + 1, y + headerH, w - 2, total - headerH - 1, s, fits) then
+    if resetScroll and ui.SetScrollY then ui.SetScrollY(0) end
     local bx, by = ui.GetCursorScreenPos()
     local first, last = 1, #order
     if ui.GetScrollY then
@@ -300,7 +337,7 @@ function D.table(id, x, y, w, maxH, s, cols, rows, opts)
       last = math.min(#order, first + math.ceil((total - headerH) / rowH))
     end
     for i = first, last do
-      local row = sort and #rows > 1 and order[i].row or order[i]
+      local row = order[i]
       local top = by + (i - 1) * rowH
       local hit, hovered = D.hit(id .. "-row-" .. i, bx, top, usable, rowH)
       if hit then clicked = row end
@@ -309,6 +346,7 @@ function D.table(id, x, y, w, maxH, s, cols, rows, opts)
       local selected = opts.selected and opts.selected(row)
       local fill = selected and "rowSelected" or hovered and "rowHover" or (i % 2 == 0 and "stripe" or nil)
       if fill then D.box(bx, top, usable, rowH, fill) end
+      if selected then D.box(bx, top, 3 * s, rowH, "accent") end
       D.line(bx, top, bx + usable, top, "hairline")
       for j, col in ipairs(cols) do
         local p = positions[j]

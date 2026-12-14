@@ -36,17 +36,34 @@ local function summarize(entry, player)
 end
 
 function Research.new(transport)
-  local cache, failures = {}, {}
+  local cache, failures, order, rowCount = {}, {}, {}, 0
   local current, queued, active
   local nextStart = 0
   local scope, player
   local self = {}
 
-  local function lookup(item, k)
-    if scope and cache[k] == nil then
-      local entry = transport.load(item)
-      cache[k] = entry and { entry = entry, stats = summarize(entry, player) } or false
+  -- Mirror the script's listing budget. Allow room for all 200 satchel
+  -- slots, including negative lookups, without retaining every past ware.
+  local function remember(k, entry)
+    local previous = cache[k]
+    if previous ~= nil then
+      if previous then rowCount = rowCount - #previous.entry.rows end
+      for i, name in ipairs(order) do
+        if name == k then table.remove(order, i); break end
+      end
     end
+    cache[k] = entry and { entry = entry, stats = summarize(entry, player) } or false
+    order[#order + 1] = k
+    if entry then rowCount = rowCount + #entry.rows end
+    while #order > 256 or rowCount > 4096 do
+      local oldest = table.remove(order, 1)
+      if cache[oldest] then rowCount = rowCount - #cache[oldest].entry.rows end
+      cache[oldest], failures[oldest] = nil, nil
+    end
+  end
+
+  local function lookup(item, k)
+    if scope and cache[k] == nil then remember(k, transport.load(item)) end
     return cache[k] or nil
   end
 
@@ -55,7 +72,7 @@ function Research.new(transport)
   end
 
   function self.reset()
-    cache, failures = {}, {}
+    cache, failures, order, rowCount = {}, {}, {}, 0
     current, queued, active = nil, nil, nil
     scope, player, nextStart = nil, nil, 0
   end
@@ -103,7 +120,12 @@ function Research.new(transport)
     if item then request(item, 0) end
   end
 
+  function self.pending()
+    return active ~= nil
+  end
+
   function self.tick(item, auto, canStart)
+    if not active and not canStart then current, queued = nil, nil; return end
     local now = transport.now()
     if active then
       if not active.abandoned and transport.legacyOpen() ~= false then
@@ -116,7 +138,7 @@ function Research.new(transport)
           if rows then
             local entry, saveProblem = transport.save(active.item, rows, partial)
             if entry then
-              cache[active.k] = { entry = entry, stats = summarize(entry, player) }
+              remember(active.k, entry)
               failures[active.k] = nil
               if saveProblem then failure(active.k, "The quote is available for this session. Could not save it.") end
             else
@@ -141,6 +163,10 @@ function Research.new(transport)
       if due and (not failures[k] or now >= failures[k].untilTime) then request(item, 0) end
     end
 
+    if active and (active.expired or active.abandoned) and queued and now - queued.at >= 12 then
+      failure(queued.k, "The previous search has not ended. Wait for the Bazaar and refresh.")
+      queued = nil
+    end
     if active or not queued or now < queued.at or now < nextStart then return end
     local legacyOpen = transport.legacyOpen()
     if legacyOpen ~= false then

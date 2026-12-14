@@ -8,18 +8,23 @@ local Stml = dofile("lib/stml.lua")
 local Prices = dofile("lib/market_mule_prices.lua")
 local D = dofile("lib/market_mule_design.lua")
 local Research = dofile("lib/market_mule_research.lua")
+local ModeStart = dofile("lib/market_mule_mode_start.lua")
 local TRADER, BUYER = "BazaarWnd", "BarterWnd"
 local BARTER = "BarterSearchWnd"
 
 local view, prepared = "trader", {}
 local plugin, state
 local focus, wasOpen, inGame = false, false, false
-local startUntil, pendingSwitch, modePrompt = 0, nil, nil
+local pendingStart, pendingSwitch, modePrompt
 local activityRefresh, receipts, activityCache = 0, {}, {}
 local sessionMessages = {}
 local notice
 local market, manage
 local selectedQuoteItem, research
+local ownBuyer, buyerWasOpen, buyerClosed, retryAt = false, false, false, {}
+local activityFilter, offlineOnly = "", false
+local filteredActivity, previousRows, previousFilter, previousOffline
+local lastScope, lastCharacter
 
 local function stockOpen(screen)
   if plugin then return plugin.stock_open(screen) end
@@ -40,25 +45,32 @@ end
 
 local function openModel(screen, quiet)
   local before = stockOpen(screen)
+  if before == nil then return false end
   if before or prepared[screen] then return true end
+  if retryAt[screen] and ui.GetTime() < retryAt[screen] then return false end
   if screen == TRADER and readMode() == "trader" then return true end
   if screen == BUYER and readMode() == "barter" then return true end
   windows.Show(screen, true)
-  if not quiet then focus = true end
-  local opened = stockOpen(screen)
-  if opened == false then return false end
-  -- Only hide a window we just opened ourselves. Barter Search must stay open to
-  -- receive server results, so it stays independently usable behind Market Mule.
-  if before == false and opened == true and screen ~= BARTER then
-    windows.Show(screen, false)
+  if stockOpen(screen) ~= true then
+    retryAt[screen] = ui.GetTime() + 2
+    return false
   end
-  if screen ~= BARTER then prepared[screen] = true end
+  retryAt[screen] = nil
+  if not quiet then focus = true end
+  -- Closing Barter saves all Buy Lines and ends active Buyer mode. Keep the
+  -- stock model open while editing. Barter Search also needs to stay open for replies.
+  if screen == BUYER then
+    ownBuyer, buyerWasOpen, buyerClosed = true, true, false
+  elseif screen ~= BARTER then
+    windows.Show(screen, false)
+    prepared[screen] = true
+  end
   return true
 end
 
 local function canRefreshTrader(native)
   if readMode() == "trader" then return false, "End Trader to reload your satchels. Sales still update the active list." end
-  if ui.GetTime() < startUntil or pendingSwitch then return false, "Wait for the market mode to finish changing." end
+  if pendingStart or pendingSwitch then return false, "Wait for the market mode to finish changing." end
   if native then
     if windows.ChildState(TRADER, "BZW_RefreshWares_Button") == true then return true end
     return false, "Satchel refresh is available in the Bazaar while Trader is inactive."
@@ -86,6 +98,11 @@ local function selectView(tab)
 end
 
 local function close()
+  if ownBuyer and not pendingStart and not pendingSwitch and stockOpen(BUYER) == true
+      and windows.ChildState(BUYER, "OfflineModeButton") == false then
+    windows.Show(BUYER, false)
+  end
+  ownBuyer, buyerWasOpen, buyerClosed = false, false, false
   if plugin then plugin.close() end
   if state then state.open = false end
   wasOpen, modePrompt, pendingSwitch = false, nil, nil
@@ -124,28 +141,60 @@ local modes = {
     offline = "OfflineModeButton", about = "Your funded Buy Lines are visible to sellers." },
 }
 
+local function plainLines(raw)
+  local messages = {}
+  for _, line in ipairs(Stml.Lines(raw)) do
+    local parts = {}
+    for _, segment in ipairs(line) do parts[#parts + 1] = segment[1] end
+    local text = table.concat(parts)
+    if text ~= "" then messages[#messages + 1] = text end
+  end
+  return messages
+end
+
+local function updateStart()
+  if not pendingStart then return end
+  local mode = readMode()
+  local raw = not mode and pendingStart.mode == "trader" and W.Text(TRADER, "BZW_BazaarText")
+  local finished, text, detail = ModeStart.check(pendingStart, mode, ui.GetTime(), raw, plainLines)
+  if finished then
+    notice = text and { mode = mode, text = text, detail = detail } or nil
+    pendingStart = nil
+  end
+end
+
 local function startMode(mode)
-  if readMode() or ui.GetTime() < startUntil then return end
+  if readMode() or pendingStart or pendingSwitch then return end
   local entry = modes[mode]
   view = mode
   if not openModel(entry.screen) then
-    notice = entry.title .. " is available in the Bazaar."
+    notice = { text = stockOpen(entry.screen) == nil and "Enable Window access to use market controls."
+      or entry.title .. " window unavailable. Try again in the Bazaar." }
     return
   end
   notice = nil
-  windows.ClickChild(entry.screen, entry.start, "left")
-  startUntil = ui.GetTime() + 3
+  local raw = mode == "trader" and W.Text(TRADER, "BZW_BazaarText")
+  local attempt = ModeStart.new(mode, ui.GetTime(), raw)
+  if not windows.ClickChild(entry.screen, entry.start, "left") then
+    notice = { text = "Could not use the " .. entry.title .. " start control. Check the stock window." }
+    return
+  end
+  pendingStart = attempt
+  updateStart()
 end
 
 local function updateSwitch()
   if not pendingSwitch then return end
-  if ui.GetTime() >= pendingSwitch.deadline then
-    notice = "The current mode has not stopped."
-    pendingSwitch = nil
-  elseif not readMode() then
+  local mode = readMode()
+  if not mode then
     local target = pendingSwitch.target
-    pendingSwitch, startUntil = nil, 0
-    startMode(target)
+    pendingSwitch = nil
+    if target then startMode(target) end
+  elseif mode ~= pendingSwitch.mode then
+    pendingSwitch = nil
+  elseif ui.GetTime() >= pendingSwitch.deadline then
+    notice = { mode = mode, text = "The current mode has not stopped. Check game chat." }
+    pendingSwitch = nil
   end
 end
 
@@ -164,8 +213,12 @@ local function confirmMode()
     ui.TextColored(D.colors.heading[1], D.colors.heading[2], D.colors.heading[3], 1, label .. "?")
     ui.Text(note)
     if ui.Button(label .. "##confirm-mode") then
-      windows.ClickChild(entry.screen, entry.stop, "left")
-      if target then pendingSwitch = { target = modePrompt.target, deadline = ui.GetTime() + 8 } end
+      notice = nil
+      if windows.ClickChild(entry.screen, entry.stop, "left") then
+        pendingSwitch = { mode = modePrompt.mode, target = modePrompt.target, deadline = ui.GetTime() + 8 }
+      else
+        notice = { mode = modePrompt.mode, text = "Could not end " .. entry.title .. ". Check the stock window." }
+      end
       ui.CloseCurrentPopup()
       modePrompt = nil
     end
@@ -178,11 +231,13 @@ end
 local function modeBar(x, y, w, s)
   local mode = readMode()
   local entry = modes[mode]
+  if notice and notice.mode ~= mode then notice = nil end
   D.box(x, y, w, 69 * s, "mode")
   D.line(x, y + 69 * s, x + w, y + 69 * s, "hairline")
   D.text(x + 16 * s, y + 14 * s, "Current mode", "muted", 12 * s)
-  local chip = D.tag(x + 16 * s, y + 32 * s, entry and (entry.title .. " active") or "Inactive", s,
-    entry and "live", true)
+  local title = entry and pendingSwitch and ("Ending " .. entry.title .. "…") or entry and (entry.title .. " active")
+    or pendingStart and ("Starting " .. modes[pendingStart.mode].title .. "…") or "Inactive"
+  local chip = D.tag(x + 16 * s, y + 32 * s, title, s, (pendingStart or pendingSwitch) and "away" or entry and "live", true)
   local bx, by = x + w - 16 * s, y + 18 * s
   local function action(id, label, width, opts)
     bx = bx - width * s
@@ -192,30 +247,40 @@ local function modeBar(x, y, w, s)
   end
   if entry then
     local target = mode == "trader" and "barter" or "trader"
-    if action("switch-mode", "Switch to " .. modes[target].title, 148, { primary = true, icon = "exchange" }) then
+    if action("switch-mode", "Switch to " .. modes[target].title, 148, { primary = true, icon = "exchange", disabled = pendingSwitch }) then
       modePrompt = { mode = mode, target = target }
       ui.OpenPopup("##market-mule-mode")
     end
     local available = state and state.activityAvailable == true
-    if action("go-offline", "Offline mode", 119, { icon = "disconnect", disabled = not available }) then
-      windows.ClickChild(entry.screen, entry.offline, "left")
+    if action("go-offline", "Offline mode", 119, { icon = "disconnect", disabled = not available or pendingSwitch }) then
+      if not windows.ClickChild(entry.screen, entry.offline, "left") then
+        notice = { mode = mode, text = "Offline mode unavailable. Check game chat." }
+      end
     end
     M.Tip(available and "Keep this mode active after disconnecting."
       or "Offline mode requires a Hailstone build with offline relog and Activity support.")
-    if action("end-mode", "End " .. entry.title, 93) then
+    if action("end-mode", "End " .. entry.title, 93, { disabled = pendingSwitch }) then
       modePrompt = { mode = mode }
       ui.OpenPopup("##market-mule-mode")
     end
   else
-    local waiting = pendingSwitch ~= nil or ui.GetTime() < startUntil
+    local waiting = pendingSwitch ~= nil or pendingStart ~= nil
     if action("begin-barter", "Begin Barter", 106, { disabled = waiting }) then startMode("barter") end
     if action("begin-trader", "Begin Trader", 108, { primary = true, disabled = waiting }) then startMode("trader") end
   end
   local messageX = x + 28 * s + chip
+  local message = notice and notice.text or pendingSwitch and "Waiting for the current mode to end."
+    or entry and entry.about
+    or pendingStart and "Waiting for the Bazaar to confirm the mode."
+    or (view == "barter" and "Save a Buy Line and check your funds before starting."
+      or "Set prices and stand on a Trader stall rug to begin.")
   if bx > messageX then
     ui.PushClipRect(messageX, y, bx, y + 69 * s, true)
-    D.text(messageX, y + 37 * s, entry and entry.about or "Set your prices or prepare Buy Lines before going live.", "muted", 13 * s)
+    D.text(messageX, y + 37 * s, message, notice and "gold" or "muted", 13 * s)
     ui.PopClipRect()
+    if notice and ui.IsMouseHoveringRect and ui.IsMouseHoveringRect(messageX, y + 32 * s, bx, y + 55 * s) then
+      ui.SetTooltip(notice.detail or notice.text)
+    end
   end
   confirmMode()
 end
@@ -227,25 +292,26 @@ local function activityRows()
   activityRefresh = now + 1
   local rows = {}
   for _, entry in ipairs(receipts) do
-    local label = entry.source == "offline-trader" and "Offline Trader" or "Offline Barter"
-    local price = entry.text:match(" for (.-)%.$")
-    local amount = price == "No Money" and 0 or M.ParseCoins(price)
-    if label == "Offline Barter" and amount then amount = -amount end
-    rows[#rows + 1] = {
-      when = entry.when and os.date("%b %d, %I:%M %p", entry.when) or "—",
-      text = entry.text, source = label, amount = amount, offline = true,
-    }
+    if type(entry) == "table" and type(entry.text) == "string"
+        and (entry.source == "offline-trader" or entry.source == "offline-barter") then
+      local label = entry.source == "offline-trader" and "Offline Trader" or "Offline Barter"
+      local price = entry.text:match("^.* for (.-)%.$")
+      local amount = price == "No Money" and 0 or M.ParseCoins(price)
+      if label == "Offline Barter" and amount then amount = -amount end
+      local ok, time = pcall(os.date, "%b %d, %I:%M %p", tonumber(entry.when) or -1)
+      rows[#rows + 1] = {
+        when = ok and tonumber(entry.when) and time or "—",
+        text = entry.text, source = label, amount = amount, offline = true,
+      }
+    end
   end
   for _, spec in ipairs({ { TRADER, "BZW_BazaarText", "Trader" }, { BUYER, "StatusText", "Barter" } }) do
-    local raw = W.Text(spec[1], spec[2])
+    local raw = W.Text(spec[1], spec[2]) or ""
     local cached = sessionMessages[spec[1]]
     if not cached or cached.raw ~= raw then
-      local lines, parsed = Stml.Lines(raw), {}
+      local lines, parsed = plainLines(raw), {}
       for i = #lines, 1, -1 do
-        local parts = {}
-        for _, segment in ipairs(lines[i]) do parts[#parts + 1] = segment[1] end
-        local text = table.concat(parts)
-        if text ~= "" then parsed[#parsed + 1] = { when = "This session", text = text, source = spec[3] } end
+        parsed[#parsed + 1] = { when = "This session", text = lines[i], source = spec[3] }
       end
       cached = { raw = raw, rows = parsed }
       sessionMessages[spec[1]] = cached
@@ -279,16 +345,63 @@ local function drawActivity(x, y, w, h, s)
   local status = supported and string.format("%d offline notice%s", #receipts, #receipts == 1 and "" or "s")
     or "Offline Activity requires a Hailstone update"
   D.text(x + w - 12 * s, y + 18 * s, status, "muted", 12 * s, "right")
-  D.table("activity", x + 12 * s, y + 49 * s, w - 24 * s, h - 60 * s, s, activityColumns, rows,
-    { rowH = 37, tooltip = function(row) return row.text end })
-  if #rows == 0 then D.text(x + 22 * s, y + 96 * s, "No Bazaar activity for this character yet.", "muted", 13 * s) end
+  local filterX = x + 170 * s
+  activityFilter = D.input("activity-filter", activityFilter, filterX, y + 9 * s, 260 * s, 30 * s, s,
+    { hint = "Filter item, player or message", icon = "search", max = 80 })
+  if supported and D.button("offline-only", "Offline only", filterX + 270 * s, y + 9 * s, 98 * s, 30 * s, s,
+      { selected = offlineOnly }) then offlineOnly = not offlineOnly end
+  if not supported then offlineOnly = false end
+  local changed = previousFilter ~= activityFilter or previousOffline ~= offlineOnly
+  if changed or rows ~= previousRows then
+    local term = activityFilter:lower()
+    filteredActivity = {}
+    for _, row in ipairs(rows) do
+      if (not offlineOnly or row.offline) and (term == "" or row.text:lower():find(term, 1, true)
+          or row.source:lower():find(term, 1, true)) then
+        filteredActivity[#filteredActivity + 1] = row
+      end
+    end
+    previousRows, previousFilter, previousOffline = rows, activityFilter, offlineOnly
+  end
+  D.table("activity", x + 12 * s, y + 49 * s, w - 24 * s, h - 60 * s, s, activityColumns, filteredActivity,
+    { rowH = 37, resetScroll = changed, tooltip = function(row) return row.text end })
+  if #filteredActivity == 0 then
+    D.text(x + 22 * s, y + 96 * s, #rows == 0 and "No Bazaar activity for this character yet."
+      or "No matching events. Clear the filter or turn off Offline only.", "muted", 13 * s)
+  end
 end
 
 local tabs = {
   { "trader", "Trader Listings", "bag", 140 }, { "barter", "Barter Orders", "exchange", 132 },
   { "buyers", "Find Buyers", "search", 127 }, { "activity", "Activity", "history", 93 },
 }
-local draws = { buyers = market.draw, trader = manage.trader, barter = manage.barter, activity = drawActivity }
+local hints = {
+  trader = "Right-click to inspect an item. Match lowest fills the draft. Set price saves it.",
+  barter = "Keep the stock Barter window open. Closing it ends active Barter.",
+  buyers = "Choose an item, then select a buyer to review their offer.",
+  activity = "Hover over an event for the full message. Offline times show when notices arrived.",
+}
+local function drawBarter(x, y, w, h, s)
+  local open = stockOpen(BUYER)
+  if open then buyerWasOpen, buyerClosed = true, false end
+  if open == nil or buyerClosed then
+    D.box(x, y, w, h, "panel", "edge", 6 * s)
+    D.text(x + 16 * s, y + 18 * s, "Barter Orders", "heading", 15 * s)
+    if open == nil then
+      D.text(x + 16 * s, y + 48 * s, "Enable Window access to load your Buy Lines.", "muted", 13 * s)
+    else
+      D.text(x + 16 * s, y + 48 * s, "The stock Barter window closed. Reopen it to edit your orders.", "muted", 13 * s)
+      if D.button("reopen-barter", "Reopen Barter", x + 16 * s, y + 78 * s, 130 * s, 32 * s, s, { primary = true }) then
+        buyerClosed = false
+        openModel(BUYER)
+      end
+    end
+    return
+  end
+  manage.barter(x, y, w, h, s)
+end
+
+local draws = { buyers = market.draw, trader = manage.trader, barter = drawBarter, activity = drawActivity }
 
 local function draw(x, y, w, h, scale)
   local s = math.min(scale, w / 1030, h / 760)
@@ -304,7 +417,6 @@ local function draw(x, y, w, h, scale)
   D.line(separator, y + 13 * s, separator, y + 29 * s, "outline")
   D.text(separator + 12 * s, y + 15 * s, "Bazaar", "muted", 13 * s)
 
-  updateSwitch()
   modeBar(x + 1, y + 44 * s, w - 2, s)
   local tx = x + 16 * s
   for _, tab in ipairs(tabs) do
@@ -320,8 +432,8 @@ local function draw(x, y, w, h, scale)
   D.box(x + 1, footerY, w - 2, 15 * s, "footer")
   D.line(x + 1, footerY, x + w - 1, footerY, "edge")
   D.icon("dot", x + 16 * s, footerY + 18 * s, 6 * s, "accent")
+  D.text(x + 29 * s, footerY + 15 * s, hints[view], "muted", 12 * s)
   local right = x + w - 16 * s
-  local noticeRight = right
   local p, g, silver, c
   if API.character and API.character.Money then p, g, silver, c = API.character.Money() end
   if p then
@@ -332,11 +444,7 @@ local function draw(x, y, w, h, scale)
     local iconX = labelX - D.measure(label, 12 * s) - 20 * s
     D.text(labelX, footerY + 15 * s, label, "muted", 12 * s, "right")
     D.icon("coin", iconX, footerY + 13 * s, 15 * s, "gold")
-    noticeRight = iconX - 8 * s
   end
-  ui.PushClipRect(x + 29 * s, footerY, noticeRight, y + h, true)
-  D.text(x + 29 * s, footerY + 15 * s, notice or "Bazaar", "muted", 12 * s)
-  ui.PopClipRect()
 end
 
 local function fit(w, h, s)
@@ -351,26 +459,48 @@ local opts = {
   onClose = close,
 }
 
+local function resetSession()
+  prepared, retryAt, ownBuyer, buyerWasOpen, buyerClosed = {}, {}, false, false, false
+  activityRefresh, receipts, activityCache, sessionMessages = 0, {}, {}, {}
+  filteredActivity, previousRows, activityFilter, offlineOnly = nil, nil, "", false
+  wasOpen, pendingStart, pendingSwitch, modePrompt, notice = false, nil, nil, nil, nil
+  selectedQuoteItem, lastScope, lastCharacter = nil, nil, nil
+  research.reset()
+  -- The stock helper's middle-row sampling spans frames and sessions.
+  for _, list in ipairs({ "BuyLineList", "CompensationList", "InventoryList", "ItemSearchList" }) do
+    M.Refresh(BUYER, list)
+  end
+  M.Refresh(BARTER, "BuyLineList")
+  market.reset()
+  manage.reset()
+  D.reset()
+end
+
 ui.window("Market Mule", function()
   if not API.session.InGame() then
-    if inGame then
-      prepared, startUntil, activityRefresh, receipts, activityCache, sessionMessages = {}, 0, 0, {}, {}, {}
-      wasOpen, pendingSwitch, modePrompt, notice = false, nil, nil, nil
-      selectedQuoteItem = nil
-      research.reset()
-      market.reset()
-      if manage.reset then manage.reset() end
-      inGame = false
-    end
+    if inGame then resetSession(); inGame = false end
     return
   end
   inGame = true
   plugin = API.plugins.Get("script:market-mule")
   if not plugin then return end
-  state = plugin.state()
+  local idle = not wasOpen and not pendingStart and not pendingSwitch and not research.pending()
+  state = plugin.state(idle)
+  if not state then plugin = nil; return end
+  local open = state.open == true
   local scope = state and state.quoteScope
-  research.setScope(scope, characterKey())
-  local open = state and state.open == true
+  local player = characterKey()
+  if scope ~= lastScope or player ~= lastCharacter then
+    resetSession()
+    lastScope, lastCharacter = scope, player
+    research.setScope(scope, player)
+  end
+  updateStart()
+  updateSwitch()
+  if buyerWasOpen and stockOpen(BUYER) ~= true then
+    -- Respect a player closing the native window instead of reopening it every frame.
+    ownBuyer, buyerWasOpen, buyerClosed = false, false, true
+  end
   if open then
     if not wasOpen then focus = true end
     if focus then ui.SetNextWindowFocus(); focus = false end
@@ -379,7 +509,7 @@ ui.window("Market Mule", function()
   end
   local trading = open and view == "trader" and scope ~= nil
   if trading then research.select(selectedQuoteItem) end
-  local auto = ui.GetSetting("quotes.auto_refresh") == "1"
+  local auto = trading and ui.GetSetting("quotes.auto_refresh") == "1"
   research.tick(selectedQuoteItem, auto, trading)
   wasOpen = open
   plugin, state = nil, nil

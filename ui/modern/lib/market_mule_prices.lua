@@ -18,8 +18,17 @@ end
 
 function Prices.listing(row)
   local text = row.texts
-  return (tonumber(text[4]) or 0) * 1000 + (tonumber(text[5]) or 0) * 100
-    + (tonumber(text[6]) or 0) * 10 + (tonumber(text[7]) or 0)
+  -- BZR_ItemList always supplies four decimal columns. Treat a missing
+  -- or malformed component as incomplete instead of quoting a lower price.
+  local amount = 0
+  for i = 4, 7 do
+    local part = text[i]
+    if type(part) ~= "string" or not part:match("^%d+$") then return nil end
+    local value = math.tointeger(tonumber(part))
+    if not value or value > (i == 4 and 4294967 or 9) then return nil end
+    amount = amount * 10 + value
+  end
+  if amount <= 4294967295 then return amount end
 end
 
 function Prices.group(rows, price)

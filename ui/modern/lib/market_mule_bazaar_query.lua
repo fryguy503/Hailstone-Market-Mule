@@ -24,19 +24,22 @@ return function(ctx)
   local function start(item)
     local name = clean(item.name)
     if name == "" or legacyOpen() ~= false or not ready() then return nil end
-    if not ctx.openModel(SCREEN) or legacyOpen() ~= false then
-      return nil, "Could not prepare the stock Bazaar search."
-    end
     local maxByte = NAME_LIMIT
     if #name > NAME_LIMIT and utf8.len(name) then
       maxByte = utf8.offset(name, 0, NAME_LIMIT + 1) - 1
     end
     local term = clean(name:sub(1, maxByte))
+    -- The stock window resets all filters during AboutToShow, so take
+    -- the snapshot before preparing it, including on the very first lookup.
     local text, choices = {}, {}
     for _, id in ipairs(edits) do text[id] = W.Text(SCREEN, id) end
     for _, id in ipairs(combos) do
       local _, selected = windows.ComboInfo(SCREEN, id)
       choices[id] = selected
+    end
+
+    if not ctx.openModel(SCREEN) or legacyOpen() ~= false then
+      return nil, "Could not prepare the stock Bazaar search."
     end
 
     -- Use the player's stock transport with neutral filters, then restore their
@@ -63,7 +66,7 @@ return function(ctx)
     local rows, unique, matched, skipped = {}, {}, 0, false
     local literal = not query.term:find("[%%_\128-\255]")
     local compatible = false
-    for index = 0, count - 1 do
+    for index = 0, math.min(count, ROW_LIMIT) - 1 do
       local values = windows.ListRow(SCREEN, LIST, index)
       local name = values and values[2]
       if not name or name == "" then
@@ -73,9 +76,12 @@ return function(ctx)
         compatible = compatible or not literal or lower:find(query.term, 1, true) ~= nil
         if not unique[lower] then unique[lower], matched = true, matched + 1 end
         if lower == target then
+          -- The script retains 1,024 rows per quote. Avoid sending the rest
+          -- through the UI bridge, but flag the result as incomplete.
+          if #rows == 1024 then skipped = true; break end
           local qty = math.tointeger(tonumber(values[3]) or 0)
           local cost = ctx.Prices.listing({ texts = values })
-          if qty and qty > 0 and cost > 0 then
+          if qty and qty > 0 and qty <= 4294967295 and cost and cost > 0 then
             rows[#rows + 1] = { name = name, seller = values[8] or "", qty = qty, cost = cost }
           else
             skipped = true

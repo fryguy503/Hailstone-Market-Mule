@@ -9,20 +9,44 @@ Market Mule combines Bazaar listing research, Trader’s Satchels, Barter Buy Li
 2. On the login screen, open **Add-ons** and paste the [Market Mule repository URL](https://github.com/fryguy503/Hailstone-Market-Mule). Review the requested permissions and install it.
 3. In game, enter `/marketmule` or choose **Market Mule** in the Plugins menu. The server must allow the add-on to run.
 
-For manual installation, extract the [release ZIP](https://github.com/fryguy503/Hailstone-Market-Mule/releases/latest) into `scripts/market-mule/` in Hailstone’s data folder and run `/lua run market-mule` in game.
+For a manual install, extract the [release ZIP](https://github.com/fryguy503/Hailstone-Market-Mule/releases/latest) into `scripts/lua/market-mule/` in Hailstone’s data folder. Older clients may use `scripts/market-mule/`. Check that `init.lua` is immediately inside the market-mule folder, then run `/lua run market-mule` in game.
 
-Market Mule opens its own window. The `/bazaar`, `/trader`, `/barter`, and `/buyer` commands keep opening the legacy windows. **Find Buyers** uses the stock Barter Search window to receive server results.
+Market Mule uses Hailstone’s stock market controls. Grant **Window** access for market searches and editing. The `/bazaar`, `/trader`, `/barter`, and `/buyer` commands still open the stock windows.
 
-## Trading
+## Sell from your satchels
 
-- **Trader Listings** shows your satchel wares and a price editor. Enter platinum, gold, silver, and copper in separate fields. For example, enter `1` gold, `2` silver, and `3` copper to set the price to `1 gp 2 sp 3 cp`. Selecting a ware shows its cached quote immediately and requests a new quote when the cache is missing or at least five minutes old. The comparison shows the lowest, average, median, and highest per-unit asking price, plus the individual listings. The average gives each returned listing equal weight. Your own identifiable listings are excluded and unknown sellers are marked.
-- **Refresh satchels** reloads the wares while Trader is inactive. Hailstone builds with exact Trader slot support also refresh automatically when inventory changes and the legacy Trader window is closed. While Trader is active, use **End Trader** before moving items or reloading the satchels. Sales still update the active list. On earlier clients, close the legacy Trader window before using the manual refresh.
-- Each quote shows its last completed search in local time. A **Stale** label marks prices at least five minutes old. **Refresh** requests a fresh quote. Enable **Auto refresh** to recheck only the selected ware when the quote becomes stale while Trader Listings is open. Quotes are saved locally by server and item name. Refreshing the comparison leaves your own price alone. **Match lowest** fills the draft for you to review and save.
-- A targeted lookup uses the client’s stock Bazaar search. Grant Market Mule the **Window** permission and close the legacy Bazaar Search window before refreshing, since both views share the client’s query channel. Market Mule restores the legacy search filters after submitting. On Bastion the default request selects up to 200 distinct item IDs, Hailstone retains 4,096 listing rows, and the protocol has no pagination. Quotes describe the returned rows. A partial quote may also reflect a long search name or a local cache limit.
-- **Find Buyers** compares the coin part of Barter Buy Orders and shows offered goods separately. The page includes the stock inspect, find, and sell actions.
-- Barter Orders accepts any combination of the four coin denominations, tradeable goods, or both. The coin offer and the quantities in the compensation list are **per item bought**. Offers with goods can be filled only in the buyer’s zone.
-- Trader and Barter starts use the stock checks. Switching modes stops the current mode first.
-- **Go to Offline Mode** leaves the active Trader or Buyer on the server. On the next login, Activity shows the server’s returned transaction notices for that character. The displayed time is when the notice was received. Bastion’s receipt text may omit the goods in a Barter trade.
+1. In the Bazaar, open **Trader Listings**. Filter by item name or choose **Unpriced only**. Choose **Reset** to show all wares. Click a sortable column heading to change the order. Right-click an item to inspect it. Older clients may leave a price unknown until you select the item.
+2. Select a ware. Check the bag, quantity, and price **per item** against competing asks. Type whole numbers in the separate coin fields. For example, enter `1` gold, `2` silver and `3` copper for `1 gp 2 sp 3 cp`.
+3. **Match lowest** copies a fresh competing ask into the draft. Check the stack value, then choose **Set price** to save or **Undo** to discard. Save before switching items. **Clear price** asks for confirmation when it would withdraw a live listing.
+4. Save a price on at least one eligible item, stand on a Trader stall rug and choose **Begin Trader**. Look beside the controls for the start status or a recognized refusal. The stock messages also appear in **Activity**. Ending or switching modes asks you to confirm.
+
+Use **End Trader** before moving wares or using **Refresh satchels**. Sales still update the active list. Clients with exact slot support can refresh automatically after inventory changes when Trader is inactive and the stock window is closed. On earlier clients, close the stock Trader window before refreshing. End Trader to change prices on matching copies separately. This requires a client that exposes individual copies.
+
+### Read the price comparison
+
+- Select an item to load the last quote for that server and name. Missing or stale quotes trigger a lookup. Times are local. **Stale** means at least five minutes old. **Refresh** requests new prices. **Auto refresh** rechecks the selected ware while Trader Listings is open.
+- Leave stock Bazaar Search closed during the lookup. Market Mule uses its query channel and restores the filter settings after submission. Refreshing a quote leaves your draft alone.
+- Lowest, average, median and highest are per-unit asking prices for matching names. Each listing has equal weight. Identifiable listings from your own character are excluded. Unknown sellers are marked and included.
+- **Partial** means some results may be missing. Long search names, incomplete rows and result limits can all affect coverage. The default Bastion search is limited to 200 distinct item IDs, Hailstone keeps up to 4,096 results, and Market Mule caches up to 1,024 listings per quote. There is no next page.
+
+## Create Barter orders
+
+- Choose **Barter Orders** and **New Buy Line**, or select an existing line. Enter the quantity wanted (1–999) and the coins, tradeable goods or both offered **for each item bought**. Check the order total and your available funds.
+- Choose **Add trade item** to offer goods. After editing quantities, press Enter or choose **Apply quantities**. A zero removes that item. Then choose **Create Buy Line** or **Save Buy Line**. Save changes before pausing or enabling a line. Selecting the line again discards draft edits.
+- **Find Buyers** looks up competing offers. **Match coins** copies only the coin component into your draft. Review any trade goods separately. Offers with goods can be filled only in the buyer’s zone.
+- Keep the stock Barter window open behind Market Mule. Closing it saves Buy Lines and ends active Barter. When you close Market Mule it can close an inactive Barter window that it opened itself.
+
+## Sell to a buyer
+
+Search in **Find Buyers**. Leave the stock Barter Search window open to receive replies. Choose an item, then select a specific buyer to see the offered goods. Compare the coin amount per item and read the goods separately. Inspect the item or locate the buyer before trading.
+
+Choose **Sell to buyer…** and check the buyer, item, coins and goods in the review. **Sell 1 item** can send the sale immediately. For larger orders, **Choose quantity…** opens Hailstone’s quantity dialog. Finish or cancel that dialog before searching again in either window. If the offer changes, select it again.
+
+## Activity and offline trading
+
+Filter **Activity** by player, item, message or source. **Offline only** shows returned receipts on supported clients. Hover over a row for the full message.
+
+**Offline mode** requests that the server keep the active Trader or Buyer online after disconnecting. On the next login, the time shown is when the character received the notice. Bastion receipts may omit goods from a Barter trade.
 
 ### Import legacy Trader prices
 
@@ -31,15 +55,26 @@ Market Mule opens its own window. The `/bazaar`, `/trader`, `/barter`, and `/buy
 ## Client and server support
 
 - Market search, Trader controls and the Barter editor use Hailstone’s stock market windows. The game server validates and completes trades.
-- Separate prices for identical copies require a Hailstone build with exact Trader slot selection. With that support, select each copy in Trader Listings and set its own price.
-- Offline mode and offline Activity require a Hailstone build with the market receipt and relog support from `e352e722`. Market Mule disables its offline controls on earlier clients. The server must also support offline trading.
-- Bastion needs server change `495e953dd` for the revised same-zone item-only and mixed settlement and offline notice fixes. Bastion’s separate cross-zone coin-only flow still needs a fix for offline buyers.
+- Offline mode and offline Activity require a Hailstone build with the market receipt API (`hailstone.market_activity`) and relog support. Market Mule disables these controls when the API is missing, including on Bastion Production 0.7.6-bastion.3. Session messages remain available. The server must also support offline trading.
+- The project tracks Bastion server change `495e953dd` for same-zone settlement with goods and offline notices. Cross-zone coin-only sales to offline buyers were previously reported as a separate server issue. Confirm support on the server you use.
+
+### Quote files
+
+Market Mule keeps two generations of local quotes. This version reads older caches and writes a more compact version 2 format. An older add-on cannot read version 2. The cache holds up to 192 quotes and 4,096 rows in total. Writes run after the UI callback. Exiting immediately or having two clients write at once may lose a recent quote. Refresh the item to get a new comparison. These files contain research results only.
 
 ## Local checks
 
+From the add-on root, run each test with Lua 5.4 or newer.
+
 ```text
-lua tests/prices_test.lua
 lua tests/activity_test.lua
+lua tests/barter_test.lua
+lua tests/buyers_test.lua
+lua tests/design_test.lua
+lua tests/mode_start_test.lua
+lua tests/prices_test.lua
 lua tests/quotes_test.lua
 lua tests/research_test.lua
+lua tests/trader_test.lua
+lua tests/window_test.lua
 ```
