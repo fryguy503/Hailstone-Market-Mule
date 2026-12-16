@@ -214,8 +214,7 @@ function Quotes.open(mq, deferred)
       return current and current.content
     end,
     save = function(data, previous)
-      -- mq.pickle overwrites in place. Keep the newest valid snapshot untouched
-      -- so a failed write or a truncated file cannot destroy the previous cache.
+      -- Retain both generations for clients predating atomic mq.pickle saves.
       local current, slot = newest()
       local entries = data.entries
       if current then

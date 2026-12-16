@@ -93,7 +93,7 @@ ui = {
   PushTextWrapPos = noop, PopTextWrapPos = noop, BeginDisabled = noop, EndDisabled = noop,
   Button = function(label) return click and label:find("##" .. click, 1, true) end,
 }
-local page = create {
+local ctx = {
   D = D, windows = windows, Prices = Prices, W = { Text = function() return field end },
   M = {
     ParseCoins = function(offer) return tonumber(offer:match("(%d+)p")) * 1000 end,
@@ -104,6 +104,7 @@ local page = create {
   stockOpen = function(id) if id == "QuantityWnd" then return shown end return visible end,
   openModel = function() visible = allowed; return visible end,
 }
+local page = create(ctx)
 local function draw(action)
   click, frame, labels, enabled, count = action, frame + 1, {}, {}, 0
   page.draw(0, 0, 1100, 500, 1)
@@ -209,4 +210,55 @@ assert(has("No exact match") and not enabled.sellBuyer)
 visible = false
 draw()
 assert(count == 0 and has("closed"), "closing the stock search invalidates remaining offers")
+
+-- Current Hailstone can distinguish orders whose visible cells and compensation names match.
+local token, disabled, deny, activations = 9007199254740993, false, false, 0
+local clickOrder = windows.ListClick
+windows.ListClick = function() error("Never retry an unchecked click") end
+windows.Shown = function() error("A quantity check must not claim the window") end
+windows.PeekShown = function(name) assert(name == "QuantityWnd"); return shown end
+windows.ListRange = function(name, id, index, size)
+  assert(name == "BarterSearchWnd" and id == "BuyLineList" and size == 1)
+  if not token then return nil end
+  local row = {table.unpack(live[index + 1].texts)}
+  row.token, row.index, row.disabled = token, index, disabled
+  return revision, {row}, #live
+end
+windows.ListActivate = function(name, id, index, value, button, column)
+  activations = activations + 1
+  assert(value == token, "the reviewed token must retain its full integer value")
+  if deny then return false end
+  return clickOrder(name, id, index, button, column)
+end
+ctx.API = {Supports = function(module, member) return module == "windows" and windows[member] ~= nil end}
+ctx.stockOpen = function(id) if id ~= "QuantityWnd" then return visible end end
+page = create(ctx)
+shown, busy = true, false
+assert(not page.compare("Ruby"), "the stock quantity dialog stays visible")
+shown = false
+assert(page.compare("Ruby"))
+results()
+draw(2)
+draw("sellBuyer")
+assert(popup and activations == 1)
+token = token + 1
+draw("confirm-buyer-sale")
+assert(not popup and #sells == 1 and activations == 1, "a lookalike replacement cannot be sold")
+disabled = true
+draw(2)
+assert(not enabled.sellBuyer and activations == 1)
+disabled, token = false, nil
+draw(2)
+assert(not enabled.sellBuyer and activations == 1)
+token = 42
+draw(2)
+draw("sellBuyer")
+deny = true
+draw("confirm-buyer-sale")
+assert(not popup and #sells == 1 and activations == 3, "the host may refuse the final activation")
+deny = false
+draw(2)
+draw("sellBuyer")
+draw("confirm-buyer-sale")
+assert(not popup and #sells == 2 and activations == 5)
 print("Market Mule buyer queries, order identity, compensation and sale review passed.")

@@ -8,6 +8,9 @@ local metricBg = { 14 / 255, 19 / 255, 28 / 255, 1 }
 return function(ctx)
   local D, W, M = ctx.D, ctx.W, ctx.M
   local windows = ctx.windows
+  local supports = ctx.API and ctx.API.Supports
+  local checkedOrders = supports and supports("windows", "ListRange") and supports("windows", "ListActivate")
+  local visible = supports and supports("windows", "PeekShown") and windows.PeekShown or windows.Shown
   local page = {}
   local model, currentName
   local frameNumber = ui.MemoFrame or ui.GetFrameCount
@@ -21,7 +24,7 @@ return function(ctx)
   page.reset()
 
   local function clearSelection(message)
-    model.choice, model.goods, model.sale, model.notice = nil, nil, nil, message
+    model.choice, model.token, model.goods, model.sale, model.notice = nil, nil, nil, nil, message
   end
 
   local function invalidate(message)
@@ -39,7 +42,7 @@ return function(ctx)
   local function quantityOpen()
     local occupied = ctx.stockOpen("QuantityWnd")
     if occupied ~= nil then return occupied end
-    return windows.Shown("QuantityWnd") == true
+    return visible("QuantityWnd") == true
   end
 
   local function sortGroups(term)
@@ -338,20 +341,40 @@ return function(ctx)
   -- index at action time, including the selected buyer's compensation.
   local function validOrder(row, requireSelection)
     local _, _, selected = windows.ListInfo(BARTER, ORDERS)
-    local live = windows.ListRow(BARTER, ORDERS, row.index)
+    local live
+    if checkedOrders then
+      -- UI 1.27 includes the buyer, search and compensation item IDs in the
+      -- token. The same visible name and price can belong to another offer.
+      local _, rows = windows.ListRange(BARTER, ORDERS, row.index, 1)
+      live = rows and rows[1]
+      if live and (live.disabled or live.index ~= row.index or math.type(live.token) ~= "integer"
+          or (requireSelection and live.token ~= model.token)) then live = nil end
+    else
+      live = windows.ListRow(BARTER, ORDERS, row.index)
+    end
     local matches = live and (not requireSelection or selected == row.index)
     for i = 2, 5 do matches = matches and live[i] == row.texts[i] end
-    if matches and (not requireSelection or goodsText(row) == model.goods) then return true end
+    if matches and (not requireSelection or goodsText(row) == model.goods) then
+      if checkedOrders and not requireSelection then model.token = live.token end
+      return true
+    end
     M.Refresh(BARTER, ORDERS)
     clearSelection("Offer changed. Select it again.")
     return false
   end
 
+  local function activate(row, column)
+    if checkedOrders then
+      return windows.ListActivate(BARTER, ORDERS, row.index, model.token, "left", column)
+    end
+    return windows.ListClick(BARTER, ORDERS, row.index, "left", column)
+  end
+
   local function pick(row)
     clearSelection()
     if not validOrder(row, false) then return end
-    if not windows.ListClick(BARTER, ORDERS, row.index, "left", 1) then
-      model.notice = "Could not select this order."
+    if not activate(row, 1) then
+      clearSelection("Could not select this order.")
       return
     end
     model.goods = goodsText(row)
@@ -394,7 +417,7 @@ return function(ctx)
         ui.CloseCurrentPopup()
       elseif confirm and not blocked then
         if validOrder(row, true) then
-          local handled = windows.ListClick(BARTER, ORDERS, row.index, "left", 5)
+          local handled = activate(row, 5)
           clearSelection()
           if not handled then model.notice = "Could not start this sale." end
         end

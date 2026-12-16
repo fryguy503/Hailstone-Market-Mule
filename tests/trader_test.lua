@@ -81,7 +81,8 @@ local ctx = {
   characterKey = function() return "Shopkeeper" end, stockOpen = function() return dialog ~= nil end,
   research = { select = noop, snapshot = function() return quote end },
 }
-local manager = dofile(root .. "market_mule_manage_view.lua")(ctx)
+local create = dofile(root .. "market_mule_manage_view.lua")
+local manager = create(ctx)
 local function draw(id, text, index)
   click, input, hit, view, labels = id, text or {}, index, {}, {}
   manager.trader(0, 0, 1168, 600, 1)
@@ -89,6 +90,13 @@ end
 dialog = 1
 draw(nil, nil, 2)
 assert(selected == 1, "a stock quantity dialog is still editing the first item")
+ctx.API.Supports = function(module, member) return module == "windows" and member == "PeekShown" end
+ctx.stockOpen = noop
+windows.PeekShown = function(name) assert(name == "QuantityWnd"); return dialog ~= nil end
+windows.Shown = function() error("a passive quantity read cannot claim the stock window") end
+manager = create(ctx)
+draw(nil, nil, 2)
+assert(selected == 1, "a visible stock dialog blocks switching even when the Window TLO is unavailable")
 dialog = nil
 draw(nil, { ["filter-wares"] = "siLK" })
 assert(#view["ware-table"] == 1 and not view["set-price"], "filtered-out selections are not editable")

@@ -42,6 +42,8 @@ Search in **Find Buyers**. Leave the stock Barter Search window open to receive 
 
 Choose **Sell to buyer…** and check the buyer, item, coins and goods in the review. **Sell 1 item** can send the sale immediately. For larger orders, **Choose quantity…** opens Hailstone’s quantity dialog. Finish or cancel that dialog before searching again in either window. If the offer changes, select it again.
 
+On Hailstone UI API 1.27, Market Mule checks the offer's identity when you select it and confirm the sale. A fresh search or different payment items can require a new selection even if the displayed names and prices match. Older clients check the selected row, displayed terms and compensation.
+
 ## Activity and offline trading
 
 Filter **Activity** by player, item, message or source. **Offline only** shows returned receipts on supported clients. Hover over a row for the full message.
@@ -55,7 +57,7 @@ Filter **Activity** by player, item, message or source. **Offline only** shows r
 ## Client and server support
 
 - Market search, Trader controls and the Barter editor use Hailstone’s stock market windows. The game server validates and completes trades.
-- Offline mode and offline Activity require a Hailstone build with the market receipt API (`hailstone.market_activity`) and relog support. Market Mule disables these controls when the API is missing, including on Bastion Production 0.7.6-bastion.3. Session messages remain available. The server must also support offline trading.
+- Offline mode and offline Activity require a Hailstone build with the market receipt API (`hailstone.market_activity`) and relog support. Market Mule disables these controls when the API is missing, including on upstream Hailstone `a8600167` and Bastion Production 0.7.6-bastion.3. Session messages remain available. The server must also support offline trading.
 - The project tracks Bastion server change `495e953dd` for same-zone settlement with goods and offline notices. Cross-zone coin-only sales to offline buyers were previously reported as a separate server issue. Confirm support on the server you use.
 
 ### Quote files
@@ -78,3 +80,5 @@ lua tests/research_test.lua
 lua tests/trader_test.lua
 lua tests/window_test.lua
 ```
+
+Run `python tools/package.py --client ../hailstone-client` to prepare the portable ZIP and unsigned manifest in `dist/`.

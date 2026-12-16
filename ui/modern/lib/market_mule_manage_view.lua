@@ -16,6 +16,7 @@ return function(ctx)
   local API, windows, W, M, D = ctx.API, ctx.windows, ctx.W, ctx.M, ctx.D
   local Prices = ctx.Prices
   local inventory = API.inventory
+  local visible = API.Supports and API.Supports("windows", "PeekShown") and windows.PeekShown or windows.Shown
   local traderDraft, barterDraft = {}, {}
   local wares, prices, wareRevision, wareRefresh = {}, {}, nil, -1
   local currentCharacter, selectedQuote, rejectedSlot, lastFocused
@@ -59,7 +60,7 @@ return function(ctx)
   local function quantityOpen()
     local stock = ctx.stockOpen and ctx.stockOpen(QUANTITY)
     if stock ~= nil then return stock == true end
-    return windows.Shown(QUANTITY) == true
+    return visible(QUANTITY) == true
   end
 
   local function quantityProblem()

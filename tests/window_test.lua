@@ -69,6 +69,7 @@ local modules = {
   ["lib/market_mule_market_view.lua"] = function() return { reset = noop, draw = noop } end,
 }
 dofile = function(path) return modules[path] or loadFile(root .. path) end
+assert(rawget(_G, "eq") == nil, "the current host only provides hs.UI")
 dofile("market_mule.lua")
 dofile = loadFile
 local function frame(click, filter)
